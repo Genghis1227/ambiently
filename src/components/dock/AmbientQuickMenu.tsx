@@ -5,6 +5,7 @@ import {
   Maximize2,
   Minimize2,
   Settings,
+  Lock,
   X,
   Play,
   Pause,
@@ -414,7 +415,14 @@ export const AmbientQuickMenu: React.FC<AmbientQuickMenuProps> = ({
               <Settings className="w-4 h-4 text-gray-400" />
               <span>Settings & Boards Manager</span>
             </div>
-            <span className="text-[10px] text-gray-500">⚙️</span>
+            {isSettingsPinRequired(settings) ? (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-blue-500/20 border border-blue-500/30 text-[10px] font-semibold text-blue-300">
+                <Lock className="w-2.5 h-2.5" />
+                <span>PIN</span>
+              </span>
+            ) : (
+              <span className="text-[10px] text-gray-500">⚙️</span>
+            )}
           </button>
         </div>
 

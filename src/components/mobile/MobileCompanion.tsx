@@ -994,14 +994,24 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
               <span>Kiosk</span>
             </button>
             <button
+              type="button"
               onClick={onOpenSettings}
-              className="p-1.5 rounded-lg bg-gray-800/80 text-gray-400 hover:text-white cursor-pointer"
+              className={`relative p-1.5 rounded-lg transition-all cursor-pointer ${
+                isSettingsPinRequired(settings)
+                  ? 'bg-blue-500/15 hover:bg-blue-500/25 text-blue-200 hover:text-white border border-blue-500/30'
+                  : 'bg-gray-800/80 text-gray-400 hover:text-white'
+              }`}
               title={isSettingsPinRequired(settings) ? 'Settings & Lock (PIN Protected)' : 'Settings & Boards'}
+              aria-label={isSettingsPinRequired(settings) ? 'Settings (PIN Protected)' : 'Settings & Boards'}
             >
-              {isSettingsPinRequired(settings) ? (
-                <Lock className="w-4 h-4 text-blue-400" />
-              ) : (
-                <Settings className="w-4 h-4" />
+              <Settings className="w-4 h-4" />
+              {isSettingsPinRequired(settings) && (
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-blue-600 text-white ring-1.5 ring-gray-950 flex items-center justify-center shadow-sm"
+                >
+                  <Lock className="w-2 h-2 stroke-[2.5]" />
+                </span>
               )}
             </button>
           </div>
