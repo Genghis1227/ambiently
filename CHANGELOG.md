@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.8.13] - 2026-11-30
+
+### Fixed
+- **Settings Toolbar Gear Visibility with Corner Lock Badge (`NavigationDock.tsx`, `MobileCompanion.tsx`, `AmbientQuickMenu.tsx`):** Replaced the full icon swap from `<Settings />` to `<Lock />` with an always-visible Settings gear icon carrying a circular corner lock badge when PIN protection is enabled (plus a compact `<Lock /> PIN` badge on the **Settings & Boards Manager** row in `AmbientQuickMenu`), keeping Settings immediately recognizable on touchscreens and distinct from the Canvas Lock padlock.
+
 ## [0.8.12] - 2026-11-24
 
 ### Added

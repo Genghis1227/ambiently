@@ -11,6 +11,14 @@ export { APP_VERSION };
 
 export const RELEASES: ReleaseEntry[] = [
   {
+    version: "v0.8.13",
+    date: "November 30, 2026",
+    title: "Settings Toolbar Gear Visibility with Corner Lock Badge",
+    highlights: [
+      "Always-Visible Settings Gear with Corner Lock Badge: Kept the Settings gear icon visible across the desktop Navigation Dock and Mobile Companion header whenever Parent PIN Lock is enabled, overlaying a circular corner lock badge (and adding a PIN lock pill inside the Ambient Quick Menu) so Settings stays easy to spot on touchscreens and visually distinct from Canvas Lock.",
+    ],
+  },
+  {
     version: "v0.8.12",
     date: "November 24, 2026",
     title: "Phase 3: Smart-Home Controls, Now Playing, Canvas Scheduling & Per-Room Views",
