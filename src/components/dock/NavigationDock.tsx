@@ -813,15 +813,35 @@ export const NavigationDock: React.FC<NavigationDockProps> = React.memo(({
           </div>
 
           <button
+            type="button"
             onClick={() => {
               setActivePopout(null);
               setShowOrganizeMenu(false);
               onOpenSettings();
             }}
-            title="Settings & Lock"
-            className="flex items-center justify-center w-10 h-10 rounded-xl text-gray-400 hover:text-gray-200 hover:bg-gray-800/70 transition-all cursor-pointer"
+            title={isLocked ? 'Settings & Lock (PIN Protected)' : 'Settings & Lock'}
+            aria-label={isLocked ? 'Settings (PIN Protected)' : 'Settings & Lock'}
+            className={`relative flex items-center justify-center w-10 h-10 rounded-xl transition-all cursor-pointer ${
+              isLocked
+                ? effectiveNightMode
+                  ? 'text-slate-300 hover:text-white bg-blue-950/40 border border-blue-800/50'
+                  : 'text-blue-200 hover:text-white bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30'
+                : 'text-gray-400 hover:text-gray-200 hover:bg-gray-800/70'
+            }`}
           >
-            {isLocked ? <Lock className="w-4 h-4 text-blue-400" /> : <Settings className="w-4 h-4" />}
+            <Settings className="w-4 h-4" />
+            {isLocked && (
+              <span
+                aria-hidden="true"
+                className={`absolute -top-1 -right-1 w-4 h-4 rounded-full flex items-center justify-center ring-2 ring-gray-950 ${
+                  effectiveNightMode
+                    ? 'bg-blue-800/90 text-slate-100 shadow-none'
+                    : 'bg-blue-600 text-white shadow-md'
+                }`}
+              >
+                <Lock className="w-2.5 h-2.5 stroke-[2.5]" />
+              </span>
+            )}
           </button>
         </div>
       </nav>
