@@ -137,10 +137,6 @@ export const MediaSearchModal: React.FC<MediaSearchModalProps> = ({
       role="dialog"
       aria-modal="true"
       {...createBackdropDismissHandlers(onClose)}
-      onPointerMove={(e) => e.stopPropagation()}
-      onPointerUp={(e) => e.stopPropagation()}
-      onPointerEnter={(e) => e.stopPropagation()}
-      onPointerLeave={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.stopPropagation()}
       className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-md p-4 select-none animate-in fade-in duration-150"
     >

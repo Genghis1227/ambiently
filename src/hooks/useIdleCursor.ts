@@ -97,6 +97,18 @@ export function shouldWakeOrThrottleIdleCursor(params: {
 }
 
 /**
+ * Defers auto-hiding the cursor outside Night Mode whenever an interactive modal/dialog
+ * is open so users browsing pickers or forms never lose their pointer.
+ */
+export function shouldDeferIdleCursorHide(
+  root: Pick<Document, 'querySelector'> | null | undefined,
+  isNightMode: boolean
+): boolean {
+  if (isNightMode || !root) return false;
+  return Boolean(root.querySelector('[role="dialog"], [aria-modal="true"]'));
+}
+
+/**
  * useIdleCursor
  *
  * Automatically hides the mouse cursor across the entire viewport after a period
@@ -177,6 +189,26 @@ export function useIdleCursor({
       setIdleCursorHiddenStore(false);
     };
 
+    const scheduleHideTimer = () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+      }
+
+      timerRef.current = setTimeout(() => {
+        if (shouldDeferIdleCursorHide(document, isNightMode)) {
+          if (
+            isIdleCursorHidden ||
+            document.documentElement.classList.contains('idle-cursor-hidden')
+          ) {
+            forceShowCursor();
+          }
+          scheduleHideTimer();
+          return;
+        }
+        hideCursor();
+      }, currentTimeout);
+    };
+
     const resetTimer = () => {
       const nowMs = Date.now();
       const decision = shouldWakeOrThrottleIdleCursor({
@@ -194,14 +226,7 @@ export function useIdleCursor({
         return;
       }
       lastTimerResetMs = nowMs;
-
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-      }
-
-      timerRef.current = setTimeout(() => {
-        hideCursor();
-      }, currentTimeout);
+      scheduleHideTimer();
     };
 
     // When Night Mode engages, hide cursor immediately without waiting for mouse movement
@@ -233,22 +258,23 @@ export function useIdleCursor({
       typeof window !== 'undefined' && 'PointerEvent' in window ? 'pointermove' : 'mousemove';
     const downEvent =
       typeof window !== 'undefined' && 'PointerEvent' in window ? 'pointerdown' : 'mousedown';
+    const listenerOpts = { capture: true, passive: true } as const;
 
-    window.addEventListener(moveEvent, handleMove, { passive: true });
-    window.addEventListener(downEvent, handleDiscreteActivity, { passive: true });
-    window.addEventListener('touchstart', handleDiscreteActivity, { passive: true });
-    window.addEventListener('wheel', handleDiscreteActivity, { passive: true });
-    window.addEventListener('keydown', handleDiscreteActivity, { passive: true });
+    window.addEventListener(moveEvent, handleMove, listenerOpts);
+    window.addEventListener(downEvent, handleDiscreteActivity, listenerOpts);
+    window.addEventListener('touchstart', handleDiscreteActivity, listenerOpts);
+    window.addEventListener('wheel', handleDiscreteActivity, listenerOpts);
+    window.addEventListener('keydown', handleDiscreteActivity, listenerOpts);
 
     return () => {
       if (timerRef.current) {
         clearTimeout(timerRef.current);
       }
-      window.removeEventListener(moveEvent, handleMove);
-      window.removeEventListener(downEvent, handleDiscreteActivity);
-      window.removeEventListener('touchstart', handleDiscreteActivity);
-      window.removeEventListener('wheel', handleDiscreteActivity);
-      window.removeEventListener('keydown', handleDiscreteActivity);
+      window.removeEventListener(moveEvent, handleMove, true);
+      window.removeEventListener(downEvent, handleDiscreteActivity, true);
+      window.removeEventListener('touchstart', handleDiscreteActivity, true);
+      window.removeEventListener('wheel', handleDiscreteActivity, true);
+      window.removeEventListener('keydown', handleDiscreteActivity, true);
       forceShowCursor();
     };
   }, [enabled, timeoutMs, nightModeTimeoutMs, isNightMode]);
