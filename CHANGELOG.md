@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.8.14] - 2026-12-01
+
+### Fixed
+- **Disappearing Mouse Cursor in GIF Picker & Modal Dialogs (`useIdleCursor.ts`, `MediaSearchModal.tsx`, `Corkboard.tsx`):** Registered `useIdleCursor` window activity listeners in the capture phase (`{ capture: true, passive: true }`), deferred non-Night-Mode idle cursor hiding while `[role="dialog"]` or `[aria-modal="true"]` modals remain open (`shouldDeferIdleCursorHide`), removed pointer-movement/hover `stopPropagation()` handlers on `MediaSearchModal`, and added `isPortalEvent(e)` guards to `Corkboard` card pointer move/up/cancel handlers so cursors stay visible while browsing and selecting GIFs or media.
+
 ## [0.8.13] - 2026-11-30
 
 ### Fixed

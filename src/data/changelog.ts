@@ -11,6 +11,15 @@ export { APP_VERSION };
 
 export const RELEASES: ReleaseEntry[] = [
   {
+    version: "v0.8.14",
+    date: "December 1, 2026",
+    title: "Keep Mouse Cursor Visible in GIF Picker & Modal Dialogs",
+    highlights: [
+      "Capture-Phase Idle Cursor & Modal Deferral: Registered idle-cursor activity listeners in the capture phase and deferred non-Night-Mode cursor auto-hiding while dialogs or pickers are open so browsing GIPHY GIFs, Stickers, or media never hides your pointer.",
+      "Clean Portal Pointer Isolation: Removed pointermove propagation blocking from MediaSearchModal and guarded Corkboard card move/release handlers with isPortalEvent checks so modal hover activity wakes the cursor normally without affecting canvas tiles.",
+    ],
+  },
+  {
     version: "v0.8.13",
     date: "November 30, 2026",
     title: "Settings Toolbar Gear Visibility with Corner Lock Badge",

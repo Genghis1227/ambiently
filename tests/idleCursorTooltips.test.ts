@@ -1,8 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { parseHTML } from 'linkedom';
 import {
   restoreDocumentTooltips,
+  shouldDeferIdleCursorHide,
   suppressDocumentTooltips,
   suppressElementTooltip,
 } from '../src/hooks/useIdleCursor';
@@ -76,5 +79,49 @@ describe('Idle cursor native browser tooltip suppression', () => {
 
     assert.equal(tileB.getAttribute('title'), 'Explicitly updated title');
     assert.equal(tileB.hasAttribute('data-idle-suppressed-title'), false);
+  });
+
+  it('defers idle cursor hiding when a dialog or modal is open outside Night Mode', () => {
+    const emptyDoc = parseHTML('<!doctype html><html><body><div>Canvas</div></body></html>').document;
+    assert.equal(shouldDeferIdleCursorHide(emptyDoc, false), false);
+    assert.equal(shouldDeferIdleCursorHide(emptyDoc, true), false);
+
+    const dialogDoc = parseHTML(
+      '<!doctype html><html><body><div role="dialog" aria-modal="true">Select GIF</div></body></html>'
+    ).document;
+    assert.equal(shouldDeferIdleCursorHide(dialogDoc, false), true);
+    assert.equal(shouldDeferIdleCursorHide(dialogDoc, true), false);
+
+    const ariaModalOnlyDoc = parseHTML(
+      '<!doctype html><html><body><section aria-modal="true">Picker</section></body></html>'
+    ).document;
+    assert.equal(shouldDeferIdleCursorHide(ariaModalOnlyDoc, false), true);
+  });
+
+  it('registers idle cursor activity listeners in capture phase and does not swallow pointermove in MediaSearchModal', () => {
+    const idleHookSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/hooks/useIdleCursor.ts'),
+      'utf8'
+    );
+    assert.match(
+      idleHookSrc,
+      /listenerOpts\s*=\s*\{\s*capture:\s*true,\s*passive:\s*true\s*\}/,
+      'useIdleCursor must register window activity listeners in capture phase'
+    );
+    assert.match(
+      idleHookSrc,
+      /removeEventListener\(moveEvent,\s*handleMove,\s*true\)/,
+      'useIdleCursor cleanup must remove capture-phase move listener cleanly'
+    );
+
+    const mediaModalSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/widgets/MediaSearchModal.tsx'),
+      'utf8'
+    );
+    assert.doesNotMatch(
+      mediaModalSrc,
+      /onPointerMove=\{\(e\)\s*=>\s*e\.stopPropagation\(\)\}/,
+      'MediaSearchModal must not stopPropagation on pointermove events'
+    );
   });
 });

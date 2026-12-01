@@ -823,9 +823,18 @@ const MemoizedCanvasWidgetCard: React.FC<MemoizedCanvasWidgetCardProps> = React.
           rotation: pos.rotation,
         });
       }}
-      onPointerMove={(e) => handlersRef.current?.onPointerMove(e)}
-      onPointerUp={(e) => handlersRef.current?.onPointerUp(e)}
-      onPointerCancel={(e) => handlersRef.current?.onPointerUp(e)}
+      onPointerMove={(e) => {
+        if (isPortalEvent(e)) return;
+        handlersRef.current?.onPointerMove(e);
+      }}
+      onPointerUp={(e) => {
+        if (isPortalEvent(e)) return;
+        handlersRef.current?.onPointerUp(e);
+      }}
+      onPointerCancel={(e) => {
+        if (isPortalEvent(e)) return;
+        handlersRef.current?.onPointerUp(e);
+      }}
       style={
         isFullScreen
           ? {
@@ -1259,7 +1268,10 @@ const MemoizedCanvasStickyNoteCard: React.FC<MemoizedCanvasStickyNoteCardProps> 
           rotation: pos.rotation,
         });
       }}
-      onPointerMove={(e) => handlersRef.current?.onPointerMove(e)}
+      onPointerMove={(e) => {
+        if (isPortalEvent(e)) return;
+        handlersRef.current?.onPointerMove(e);
+      }}
       onPointerUp={(e) => {
         if (isPortalEvent(e)) return;
         handlersRef.current?.onPointerUp(e);
