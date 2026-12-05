@@ -461,9 +461,10 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     const errorRes = externalFetchErrorResponse(err);
     if (errorRes) return errorRes;
 
+    console.error('[api/reader] Article extraction failed:', err);
     return new Response(
       JSON.stringify({
-        error: err instanceof Error ? err.message : 'Failed to extract article content.',
+        error: 'Failed to extract article content.',
       }),
       {
         status: 500,

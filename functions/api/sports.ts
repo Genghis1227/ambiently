@@ -415,9 +415,10 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
   } catch (err: any) {
     const mapped = externalFetchErrorResponse(err);
     if (mapped) return mapped;
-    return new Response(JSON.stringify({ error: err?.message || 'Sports lookup failed' }), {
+    console.error('[api/sports] Lookup failed:', err);
+    return new Response(JSON.stringify({ error: 'Sports lookup failed.' }), {
       status: 500,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
     });
   }
 }

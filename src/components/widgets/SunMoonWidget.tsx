@@ -92,7 +92,7 @@ export const SunMoonWidget: React.FC<SunMoonWidgetProps> = ({
 }) => {
   const svgBaseId = useId().replace(/:/g, '');
   const { isCanvasOccluded } = useDisplayActivity();
-  const sharedDate = useSharedClock('10s', !isCanvasOccluded);
+  const sharedDate = useSharedClock('minute', !isCanvasOccluded);
   const rawMs = sharedDate.getTime();
   const minuteBucketMs = Math.floor(rawMs / 60_000) * 60_000;
   const timeFormat = useDashboardStore((s) => s.settings.timeFormat);

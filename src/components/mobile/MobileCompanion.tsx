@@ -175,6 +175,7 @@ interface MobileCompanionProps {
   onToggleDesktopView: () => void;
   onOpenSettings: () => void;
   onAuthorizeSettings?: (onAuthorized: () => void, prompt?: { title?: string; subtitle?: string }) => void;
+  onAuthorizePinAction?: (onAuthorized: () => void, prompt?: { title?: string; subtitle?: string }) => void;
   onSwipePointerDown?: React.PointerEventHandler<HTMLDivElement>;
   transitionClass?: string;
 }
@@ -196,6 +197,7 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
   onToggleDesktopView,
   onOpenSettings,
   onAuthorizeSettings,
+  onAuthorizePinAction,
   onSwipePointerDown,
   transitionClass,
 }) => {
@@ -312,6 +314,7 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
   };
 
   const handleQuickAdd = () => {
+    if (isCanvasLocked) return;
     const raw = newNoteText.trim();
     if (!raw) return;
 
@@ -626,6 +629,7 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
               textSize={widget.config?.textSize}
               showSnippet={widget.config?.showSnippet !== false}
               isLight={isLight}
+              isCanvasLocked={isCanvasLocked}
             />
           </div>
         );
@@ -646,8 +650,9 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
             muted={widget.config?.muted ?? true}
             latitude={widget.config?.latitude}
             longitude={widget.config?.longitude}
+            isCanvasLocked={isCanvasLocked}
             onUpdateConfig={
-              onUpdateWidget
+              !isCanvasLocked && onUpdateWidget
                 ? (updates) =>
                     onUpdateWidget(widget.id, {
                       config: { ...widget.config, ...updates },
@@ -690,7 +695,12 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
             <ImageWidget
               id={widget.id}
               config={{ ...(widget.config || {}), transparentBg: isFrameless }}
-              onUpdateConfig={(updates) => onUpdateWidget?.(widget.id, { config: { ...widget.config, ...updates } })}
+              isCanvasLocked={isCanvasLocked}
+              onUpdateConfig={
+                !isCanvasLocked && onUpdateWidget
+                  ? (updates) => onUpdateWidget(widget.id, { config: { ...widget.config, ...updates } })
+                  : undefined
+              }
             />
           </div>
         );
@@ -907,8 +917,8 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
               config={widget.config}
               isLight={isLight}
               transparentBg={false}
-              onOpenSettings={() => requestOpenWidgetSettings(widget)}
-              onAuthorizeAction={onAuthorizeSettings}
+              onOpenSettings={!isCanvasLocked ? () => requestOpenWidgetSettings(widget) : undefined}
+              onAuthorizeAction={onAuthorizePinAction || onAuthorizeSettings}
             />
           </div>
         );
@@ -921,8 +931,8 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
               config={widget.config}
               isLight={isLight}
               transparentBg={false}
-              onOpenSettings={() => requestOpenWidgetSettings(widget)}
-              onAuthorizeAction={onAuthorizeSettings}
+              onOpenSettings={!isCanvasLocked ? () => requestOpenWidgetSettings(widget) : undefined}
+              onAuthorizeAction={onAuthorizePinAction || onAuthorizeSettings}
             />
           </div>
         );
@@ -1100,7 +1110,7 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
         </div>
 
         {/* Quick Add Sticky Note Bar (Visible in 'all' and 'notes' view modes) */}
-        {(viewMode === 'all' || viewMode === 'notes') && (
+        {(viewMode === 'all' || viewMode === 'notes') && !isCanvasLocked && (
           <div className="p-3 rounded-2xl bg-gray-900/80 border border-gray-800 shadow-xl mb-4 shrink-0">
             <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider block mb-2">
               Quick Add Note / Task
@@ -1340,71 +1350,75 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
                         )}
 
                         <div className="flex items-center gap-1.5">
-                          {/* 1-Click Pastel Color Dots */}
-                          <div className="flex items-center gap-1 mr-1">
-                            {['#fef08a', '#bbf7d0', '#bae6fd', '#fbcfe8', '#e9d5ff', '#fed7aa'].map(
-                              (color) => (
-                                <button
-                                  key={color}
-                                  type="button"
-                                  onClick={() => onUpdateNote(note.id, { bgColor: color })}
-                                  style={{ backgroundColor: color }}
-                                  className={`w-3.5 h-3.5 rounded-full border ${
-                                    (note.bgColor || '#fef08a') === color
-                                      ? 'border-gray-900 scale-110 ring-1 ring-gray-900/50'
-                                      : 'border-black/25'
-                                  }`}
-                                />
-                              )
-                            )}
-                          </div>
                           {note.expiresAt && (
                             <span className="text-[10px] text-gray-700 bg-black/10 px-2 py-0.5 rounded-full flex items-center gap-1">
                               <Clock className="w-3 h-3" />
                               {new Date(note.expiresAt).toLocaleDateString([], { month: 'numeric', day: 'numeric' })}
                             </span>
                           )}
-                          {!isEditingThis ? (
-                            <button
-                              onClick={() => {
-                                setEditingNoteId(note.id);
-                                setEditTitle(note.title || '');
-                                setEditContent(note.content || '');
-                              }}
-                              className="p-1 rounded hover:bg-black/10 text-gray-700 cursor-pointer"
-                              title="Edit note"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                          ) : (
-                            <div className="flex items-center gap-1">
-                              <button
-                                onClick={() => handleSaveInlineEdit(note)}
-                                className="p-1 rounded bg-emerald-700 text-white cursor-pointer"
-                                title="Save changes"
-                              >
-                                <Check className="w-3 h-3" />
-                              </button>
-                              <button
-                                onClick={() => setEditingNoteId(null)}
-                                className="p-1 rounded bg-black/20 text-gray-800 cursor-pointer"
-                                title="Cancel"
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
-                              {onDeleteNote && (
+                          {!isCanvasLocked && (
+                            <>
+                              {/* 1-Click Pastel Color Dots */}
+                              <div className="flex items-center gap-1 mr-1">
+                                {['#fef08a', '#bbf7d0', '#bae6fd', '#fbcfe8', '#e9d5ff', '#fed7aa'].map(
+                                  (color) => (
+                                    <button
+                                      key={color}
+                                      type="button"
+                                      onClick={() => onUpdateNote(note.id, { bgColor: color })}
+                                      style={{ backgroundColor: color }}
+                                      className={`w-3.5 h-3.5 rounded-full border ${
+                                        (note.bgColor || '#fef08a') === color
+                                          ? 'border-gray-900 scale-110 ring-1 ring-gray-900/50'
+                                          : 'border-black/25'
+                                      }`}
+                                    />
+                                  )
+                                )}
+                              </div>
+                              {!isEditingThis ? (
                                 <button
                                   onClick={() => {
-                                    onDeleteNote(note.id);
-                                    setEditingNoteId(null);
+                                    setEditingNoteId(note.id);
+                                    setEditTitle(note.title || '');
+                                    setEditContent(note.content || '');
                                   }}
-                                  className="p-1 rounded bg-red-600/20 text-red-700 hover:bg-red-600/30 cursor-pointer"
-                                  title="Delete note"
+                                  className="p-1 rounded hover:bg-black/10 text-gray-700 cursor-pointer"
+                                  title="Edit note"
                                 >
-                                  <Trash2 className="w-3 h-3" />
+                                  <Edit2 className="w-3.5 h-3.5" />
                                 </button>
+                              ) : (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    onClick={() => handleSaveInlineEdit(note)}
+                                    className="p-1 rounded bg-emerald-700 text-white cursor-pointer"
+                                    title="Save changes"
+                                  >
+                                    <Check className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    onClick={() => setEditingNoteId(null)}
+                                    className="p-1 rounded bg-black/20 text-gray-800 cursor-pointer"
+                                    title="Cancel"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                  {onDeleteNote && (
+                                    <button
+                                      onClick={() => {
+                                        onDeleteNote(note.id);
+                                        setEditingNoteId(null);
+                                      }}
+                                      className="p-1 rounded bg-red-600/20 text-red-700 hover:bg-red-600/30 cursor-pointer"
+                                      title="Delete note"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
                               )}
-                            </div>
+                            </>
                           )}
                         </div>
                       </div>

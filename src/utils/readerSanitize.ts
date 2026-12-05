@@ -9,10 +9,11 @@ import DOMPurify from 'dompurify';
 export function sanitizeReaderHtml(html: string): string {
   return DOMPurify.sanitize(html, {
     USE_PROFILES: { html: true },
+    ALLOW_DATA_ATTR: false,
     FORBID_TAGS: [
       'form', 'input', 'button', 'textarea', 'select', 'option', 'style', 'link', 'meta', 'base',
       'iframe', 'frame', 'frameset', 'object', 'embed', 'noscript', 'template',
     ],
-    FORBID_ATTR: ['style', 'srcdoc', 'formaction', 'action'],
+    FORBID_ATTR: ['style', 'srcdoc', 'formaction', 'action', 'download', 'target'],
   });
 }

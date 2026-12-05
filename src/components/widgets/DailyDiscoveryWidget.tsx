@@ -58,7 +58,7 @@ export const DailyDiscoveryWidget: React.FC<DailyDiscoveryWidgetProps> = ({
   transparentBg = false,
 }) => {
   const { isCanvasOccluded, shouldPauseAnimations } = useDisplayActivity();
-  const nowDate = useSharedClock('10s', !isCanvasOccluded);
+  const nowDate = useSharedClock('minute', !isCanvasOccluded);
   const year = nowDate.getFullYear();
   const month = nowDate.getMonth() + 1;
   const day = nowDate.getDate();
@@ -167,13 +167,13 @@ export const DailyDiscoveryWidget: React.FC<DailyDiscoveryWidgetProps> = ({
   }, [configuredMode, autoRotateSec, shouldPauseAnimations, pauseSeq]);
 
   const dailyTrivia = useMemo(
-    () => getDailyTriviaForDate(nowDate, triviaCategory, triviaOffset),
-    [nowDate, triviaCategory, triviaOffset]
+    () => getDailyTriviaForDate(new Date(year, month - 1, day), triviaCategory, triviaOffset),
+    [year, month, day, triviaCategory, triviaOffset]
   );
 
   const dailyWord = useMemo(
-    () => getDailyWordForDate(nowDate, wordOffset),
-    [nowDate, wordOffset]
+    () => getDailyWordForDate(new Date(year, month - 1, day), wordOffset),
+    [year, month, day, wordOffset]
   );
 
   const historyEvents = useMemo(() => {

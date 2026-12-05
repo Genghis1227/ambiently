@@ -593,10 +593,10 @@ export async function onRequestGet(context: { request: Request }): Promise<Respo
   } catch (err: unknown) {
     const safeResponse = externalFetchErrorResponse(err);
     if (safeResponse) return safeResponse;
-    const message = err instanceof Error ? err.message : 'Failed to extract metadata';
-    return new Response(JSON.stringify({ error: message }), {
+    console.error('[api/metadata] Extraction failed:', err);
+    return new Response(JSON.stringify({ error: 'Failed to extract metadata.' }), {
       status: 500,
-      headers: buildJsonHeaders(context.request),
+      headers: { ...buildJsonHeaders(context.request), 'Cache-Control': 'private, no-store' },
     });
   }
 }

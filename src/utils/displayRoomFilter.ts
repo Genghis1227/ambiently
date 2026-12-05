@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import type { DashboardTab } from '../types/dashboard';
 
 export const DISPLAY_ROOM_PREFS_STORAGE_KEY = 'ambiently_display_room_prefs_v1';
@@ -155,8 +155,32 @@ export function resetDisplayRoomPreferences(boardKey?: string | null): void {
   notifyDisplayRoomPrefsChanged(key);
 }
 
+const cachedSnapshotsByKey = new Map<string, { sig: string; prefs: DisplayRoomPreferences }>();
+
+function getCachedDisplayRoomSnapshot(resolvedKey: string): DisplayRoomPreferences {
+  const fresh = readDisplayRoomPreferences(resolvedKey);
+  const sig = `${fresh.roomName}|${fresh.localHomeTabId ?? ''}|${fresh.followCanvasSchedule}|${fresh.hiddenTabIds.join(',')}`;
+  const cached = cachedSnapshotsByKey.get(resolvedKey);
+  if (cached && cached.sig === sig) {
+    return cached.prefs;
+  }
+  cachedSnapshotsByKey.set(resolvedKey, { sig, prefs: fresh });
+  return fresh;
+}
+
+function subscribeDisplayRoomPreferences(callback: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  window.addEventListener(DISPLAY_ROOM_PREFS_UPDATED_EVENT, callback);
+  window.addEventListener('storage', callback);
+  return () => {
+    window.removeEventListener(DISPLAY_ROOM_PREFS_UPDATED_EVENT, callback);
+    window.removeEventListener('storage', callback);
+  };
+}
+
 export function clearAllDisplayRoomPreferencesForTests(): void {
   memoryPrefsByBoard.clear();
+  cachedSnapshotsByKey.clear();
   if (hasLocalStorage()) {
     try {
       localStorage.removeItem(DISPLAY_ROOM_PREFS_STORAGE_KEY);
@@ -177,28 +201,11 @@ export function hasCustomDisplayRoomPreferences(prefs: DisplayRoomPreferences): 
 
 export function useDisplayRoomPreferences(boardKey?: string | null): DisplayRoomPreferences {
   const resolvedKey = resolveDisplayRoomBoardKey(boardKey);
-  const [state, setState] = useState<{ key: string; prefs: DisplayRoomPreferences }>(() => ({
-    key: resolvedKey,
-    prefs: readDisplayRoomPreferences(resolvedKey),
-  }));
-
-  useEffect(() => {
-    const onChange = () => {
-      setState({ key: resolvedKey, prefs: readDisplayRoomPreferences(resolvedKey) });
-    };
-    if (typeof window !== 'undefined') {
-      window.addEventListener(DISPLAY_ROOM_PREFS_UPDATED_EVENT, onChange);
-      window.addEventListener('storage', onChange);
-    }
-    return () => {
-      if (typeof window !== 'undefined') {
-        window.removeEventListener(DISPLAY_ROOM_PREFS_UPDATED_EVENT, onChange);
-        window.removeEventListener('storage', onChange);
-      }
-    };
-  }, [resolvedKey]);
-
-  return state.key === resolvedKey ? state.prefs : readDisplayRoomPreferences(resolvedKey);
+  return useSyncExternalStore(
+    subscribeDisplayRoomPreferences,
+    () => getCachedDisplayRoomSnapshot(resolvedKey),
+    () => DEFAULT_DISPLAY_ROOM_PREFS
+  );
 }
 
 /**

@@ -119,14 +119,21 @@ export function initUpdateChecker() {
     store.checkForUpdates();
   }, 3000);
 
-  // Poll every 5 minutes (300,000ms)
+  // Poll every 5 minutes (300,000ms) while page is visible
   const intervalTimer = setInterval(() => {
+    if (document.visibilityState === 'hidden') return;
+    lastFocusCheckAt = Date.now();
     store.checkForUpdates();
   }, 5 * 60 * 1000);
 
-  // Check whenever user switches tabs or wakes screen
+  let lastFocusCheckAt = 0;
+
+  // Check whenever user switches tabs or wakes screen (throttled across visibilitychange+focus pairs)
   const onVisibilityChange = () => {
     if (document.visibilityState === 'visible') {
+      const now = Date.now();
+      if (now - lastFocusCheckAt < 60_000) return;
+      lastFocusCheckAt = now;
       store.checkForUpdates();
     }
   };

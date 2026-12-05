@@ -74,8 +74,8 @@ export const RoutinesWidget: React.FC<RoutinesWidgetProps> = ({
   }, [profiles]);
 
   const { hour12 } = useTimePrefs();
-  const { isOledNightClock } = useDisplayActivity();
-  const nowRaw = useSharedClock('10s', !isOledNightClock);
+  const { isCanvasOccluded } = useDisplayActivity();
+  const nowRaw = useSharedClock('minute', !isCanvasOccluded);
   const minuteBucketMs = Math.floor(nowRaw.getTime() / 60_000) * 60_000;
   const now = useMemo(() => new Date(minuteBucketMs), [minuteBucketMs]);
 

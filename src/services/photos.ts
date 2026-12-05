@@ -75,7 +75,7 @@ export async function cachePhotosLocally(photos: PhotoItem[]): Promise<void> {
   if (typeof globalThis.caches === 'undefined') return;
   try {
     const cache = await globalThis.caches.open(CACHE_NAME);
-    const writes: Promise<void>[] = [];
+    const queue: string[] = [];
     for (const photo of photos.slice(0, 30)) {
       if (!photo?.url || photo.source === 'plex') continue;
       const url = photo.url.includes('googleusercontent.com')
@@ -87,18 +87,33 @@ export async function cachePhotosLocally(photos: PhotoItem[]): Promise<void> {
         photosBeingCached.delete(url);
         continue;
       }
-      writes.push(
-        fetch(url, { mode: 'cors', credentials: 'omit' })
-          .then(async (res) => {
+      queue.push(url);
+    }
+
+    if (queue.length > 0) {
+      const CONCURRENCY = 3;
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < queue.length) {
+          const idx = cursor++;
+          const url = queue[idx];
+          if (!url) continue;
+          try {
+            const res = await fetch(url, { mode: 'cors', credentials: 'omit' });
             if (res.ok && res.type !== 'opaque') {
               await cache.put(url, res);
             }
-          })
-          .catch(() => {})
-          .finally(() => photosBeingCached.delete(url))
+          } catch {
+            // Ignore transient individual photo precache failures
+          } finally {
+            photosBeingCached.delete(url);
+          }
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, queue.length) }, () => worker())
       );
     }
-    await Promise.all(writes);
 
     // Keep only the newest entries (Cache Storage lists them oldest first)
     const keys = await cache.keys();

@@ -50,7 +50,7 @@ import {
 } from '../../services/homelab';
 import { useDisplayActivity } from '../../utils/displayActivity';
 import { useDashboardStore } from '../../store/dashboardStore';
-import { isSettingsPinRequired } from '../../utils/pinValidation';
+import { hasActiveParentPin } from '../../utils/pinValidation';
 import { createBackdropDismissHandlers } from '../../utils/modalBackdropGuard';
 
 interface HomelabWidgetProps {
@@ -178,7 +178,7 @@ export const HomelabWidget: React.FC<HomelabWidgetProps> = ({
 }) => {
   const { shouldPauseAnimations, isCanvasOccluded } = useDisplayActivity();
   const isPaused = shouldPauseAnimations || isCanvasOccluded;
-  const isPinLockActive = useDashboardStore((s) => isSettingsPinRequired(s.settings));
+  const isPinLockActive = useDashboardStore((s) => hasActiveParentPin(s.settings));
 
   const services = useMemo(
     () => resolveHomelabServices(config?.services).filter((s) => s.enabled && s.url),
@@ -276,58 +276,84 @@ export const HomelabWidget: React.FC<HomelabWidgetProps> = ({
   const hasTargets =
     services.length > 0 || cameras.length > 0 || (Boolean(haBaseUrl) && haEntities.length > 0);
 
-  const runProbe = useCallback(
-    (signal?: AbortSignal) => {
-      if (!hasTargets || !vaultReady) return;
-      void fetchHomelabStatus(
-        {
-          services,
-          ...(cameras.length > 0 ? { cameras } : {}),
-          ...(haBaseUrl && (haEntities.length > 0 || cameras.some((c) => c.sourceType === 'ha_entity'))
-            ? {
-                homeAssistant: {
-                  baseUrl: haBaseUrl,
-                  accessToken: haToken || undefined,
-                  entities: haEntities,
-                },
-              }
-            : {}),
-        },
-        signal
-      )
-        .then((res) => {
-          setStatusData(res);
-          setIsUsingCache(false);
-          setIsRefreshing(false);
-          setActionError('');
-          writeCachedHomelabStatus(widgetId, res);
-        })
-        .catch(() => {
-          if (signal?.aborted) return;
-          const cached = readCachedHomelabStatus(widgetId);
-          if (cached) {
-            setStatusData(cached);
-            setIsUsingCache(true);
-          }
-          setIsRefreshing(false);
-        });
-    },
-    [hasTargets, vaultReady, services, cameras, haBaseUrl, haEntities, haToken, widgetId]
-  );
+  const inFlightProbeControllerRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef(true);
 
   useEffect(() => {
-    if (!hasTargets || !vaultReady || isPaused) return;
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      inFlightProbeControllerRef.current?.abort();
+      inFlightProbeControllerRef.current = null;
+    };
+  }, []);
+
+  const runProbe = useCallback(() => {
+    if (!hasTargets || !vaultReady) return;
+    inFlightProbeControllerRef.current?.abort();
     const controller = new AbortController();
-    runProbe(controller.signal);
+    inFlightProbeControllerRef.current = controller;
+
+    void fetchHomelabStatus(
+      {
+        services,
+        ...(cameras.length > 0 ? { cameras } : {}),
+        ...(haBaseUrl && (haEntities.length > 0 || cameras.some((c) => c.sourceType === 'ha_entity'))
+          ? {
+              homeAssistant: {
+                baseUrl: haBaseUrl,
+                accessToken: haToken || undefined,
+                entities: haEntities,
+              },
+            }
+          : {}),
+      },
+      controller.signal
+    )
+      .then((res) => {
+        if (!isMountedRef.current || controller.signal.aborted) return;
+        setStatusData(res);
+        setIsUsingCache(false);
+        setIsRefreshing(false);
+        setActionError('');
+        writeCachedHomelabStatus(widgetId, res);
+      })
+      .catch(() => {
+        if (!isMountedRef.current || controller.signal.aborted) return;
+        const cached = readCachedHomelabStatus(widgetId);
+        if (cached) {
+          setStatusData(cached);
+          setIsUsingCache(true);
+        }
+        setIsRefreshing(false);
+      })
+      .finally(() => {
+        if (inFlightProbeControllerRef.current === controller) {
+          inFlightProbeControllerRef.current = null;
+        }
+      });
+  }, [hasTargets, vaultReady, services, cameras, haBaseUrl, haEntities, haToken, widgetId]);
+
+  useEffect(() => {
+    if (!hasTargets || !vaultReady || isPaused) {
+      inFlightProbeControllerRef.current?.abort();
+      inFlightProbeControllerRef.current = null;
+      return;
+    }
+    runProbe();
 
     const intervalMs = Math.max(30, refreshSec) * 1000;
     const timer =
       typeof window !== 'undefined'
-        ? window.setInterval(() => runProbe(controller.signal), intervalMs)
+        ? window.setInterval(() => {
+            if (inFlightProbeControllerRef.current) return;
+            runProbe();
+          }, intervalMs)
         : null;
 
     return () => {
-      controller.abort();
+      inFlightProbeControllerRef.current?.abort();
+      inFlightProbeControllerRef.current = null;
       if (timer !== null && typeof window !== 'undefined') {
         window.clearInterval(timer);
       }
@@ -358,7 +384,7 @@ export const HomelabWidget: React.FC<HomelabWidgetProps> = ({
         const allowControl = Boolean(cfg.allowControl);
         return {
           ...reading,
-          controllable: Boolean(reading.controllable ?? allowControl),
+          controllable: Boolean(allowControl && reading.controllable),
           requiresPin: cfg.requirePin ?? reading.requiresPin,
         };
       });
@@ -420,10 +446,15 @@ export const HomelabWidget: React.FC<HomelabWidgetProps> = ({
               const updatedEntities = prev.entities.map((item) =>
                 item.id === ent.id ? res.entity! : item
               );
-              const nextData = { ...prev, entities: updatedEntities };
-              writeCachedHomelabStatus(widgetId, nextData);
-              return nextData;
+              return { ...prev, entities: updatedEntities };
             });
+            const latest = statusData;
+            if (latest) {
+              writeCachedHomelabStatus(widgetId, {
+                ...latest,
+                entities: latest.entities.map((item) => (item.id === ent.id ? res.entity! : item)),
+              });
+            }
           } else {
             setActionError(res.error || 'Home Assistant action failed.');
           }
@@ -439,7 +470,7 @@ export const HomelabWidget: React.FC<HomelabWidgetProps> = ({
           });
         });
     },
-    [haBaseUrl, haToken, haEntities, widgetId]
+    [haBaseUrl, haToken, haEntities, widgetId, statusData]
   );
 
   const handleTriggerEntityAction = useCallback(
@@ -828,6 +859,7 @@ export const HomelabWidget: React.FC<HomelabWidgetProps> = ({
                       <img
                         src={cam.imageDataUrl}
                         alt={cam.name}
+                        decoding="async"
                         className="absolute inset-0 w-full h-full object-cover"
                       />
                     ) : (
@@ -880,6 +912,7 @@ export const HomelabWidget: React.FC<HomelabWidgetProps> = ({
               <img
                 src={expandedCamera.imageDataUrl}
                 alt={expandedCamera.name}
+                decoding="async"
                 className="w-full max-h-[75vh] object-contain bg-black"
               />
             </div>

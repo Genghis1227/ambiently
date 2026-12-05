@@ -166,6 +166,7 @@ function setBoundedPhotoRuntimeCache(key: string, state: PhotoWidgetRuntimeState
     const oldestKey = photoRuntimeCache.keys().next().value;
     if (oldestKey !== undefined) {
       photoRuntimeCache.delete(oldestKey);
+      lastRuntimeStorageWriteAt.delete(oldestKey);
     }
   }
   photoRuntimeCache.set(key, state);
@@ -259,7 +260,7 @@ interface PhotoFrameWidgetProps {
   onUpdateConfig?: (updates: Record<string, any>) => void;
 }
 
-export const PhotoFrameWidget: React.FC<PhotoFrameWidgetProps> = ({
+const PhotoFrameWidgetInner: React.FC<PhotoFrameWidgetProps> = ({
   widgetId,
   initialStyle = 'ken_burns',
   rotationIntervalSec = 15,
@@ -339,7 +340,9 @@ export const PhotoFrameWidget: React.FC<PhotoFrameWidgetProps> = ({
   const stateKey = widgetId || `photo-state-${resolvedLabel || 'ambient'}`;
   const initialPhotos = resolvedPhotos;
   const initialSig = getPhotosSignature(initialPhotos);
-  const savedState = loadRuntimeState(stateKey, initialSig);
+  const [savedState] = useState<PhotoWidgetRuntimeState | null>(() =>
+    loadRuntimeState(stateKey, initialSig)
+  );
 
   const [photos, setPhotos] = useState<PhotoItem[]>(() => {
     return photoOrder === 'random' ? shuffleArray(initialPhotos) : initialPhotos;
@@ -371,13 +374,17 @@ export const PhotoFrameWidget: React.FC<PhotoFrameWidgetProps> = ({
   const pausePlayback = ignoreCanvasOcclusion ? isTabHidden || isNightMode : shouldPauseAnimations;
 
   const [hasLocalPlexAuth, setHasLocalPlexAuth] = useState(true);
+  const hasPlexPhoto = React.useMemo(
+    () => photos.some((p) => p.source === 'plex'),
+    [photos]
+  );
   const isPlexSource = isUsingCommonSource
     ? commonPhotoSourceType === 'plex' ||
       sourceLabel?.toLowerCase().includes('plex') ||
-      photos.some((p) => p.source === 'plex')
+      hasPlexPhoto
     : sourceType === 'plex' ||
       sourceLabel?.toLowerCase().includes('plex') ||
-      photos.some((p) => p.source === 'plex');
+      hasPlexPhoto;
 
   useEffect(() => {
     if (!isPlexSource) {
@@ -870,6 +877,8 @@ export const PhotoFrameWidget: React.FC<PhotoFrameWidgetProps> = ({
     const nextAlbumKey = `${stateKey}|${photoOrder}|${newSig}`;
     if (lastResolvedAlbumKeyRef.current === nextAlbumKey) return;
     lastResolvedAlbumKeyRef.current = nextAlbumKey;
+    failedPhotoIdsRef.current.clear();
+    setUrlOverrides({});
 
     const orderChanged = prevPhotoOrderRef.current !== photoOrder;
     prevPhotoOrderRef.current = photoOrder;
@@ -1628,3 +1637,5 @@ export const PhotoFrameWidget: React.FC<PhotoFrameWidgetProps> = ({
     </div>
   );
 };
+
+export const PhotoFrameWidget = React.memo(PhotoFrameWidgetInner);

@@ -1,6 +1,7 @@
 import type { SupabaseClient, User, RealtimeChannel } from '@supabase/supabase-js';
 import { db, DEFAULT_SETTINGS, DEFAULT_TABS, DEFAULT_WIDGETS, DEFAULT_NOTES, DEFAULT_CHORE_SNAPSHOT, DEFAULT_HOUSEHOLD_PROFILES, DEFAULT_MEAL_SNAPSHOT, DEFAULT_KANBAN_BOARDS, DEFAULT_KANBAN_SNAPSHOT, DEFAULT_ROUTINES_SNAPSHOT, DEFAULT_CALENDAR_EVENTS_SNAPSHOT } from './db';
 import { clearFeedMemoryCaches } from './feeds';
+import { clearPlexToken } from './plex';
 import { stripPlexTokens } from './plexLinks';
 import { isBoardFullError, setSyncRefusal } from './syncRefusal';
 import {
@@ -33,7 +34,10 @@ import {
   stripWifiCredentialsFromConfig,
 } from '../utils/mediaOptimization';
 import { getWifiVaultKey } from '../utils/wifiQr';
-import { getHomelabVaultKey } from '../utils/homelabVault';
+import {
+  cleanupOrphanedSharedHomelabCredentials,
+  getHomelabVaultKey,
+} from '../utils/homelabVault';
 import type { DashboardTab, DashboardWidget, StickyNoteItem, AppSettings } from '../types/dashboard';
 import type { ChoreEngineSnapshot } from '../types/chores';
 import type { HouseholdProfile } from '../types/profiles';
@@ -261,6 +265,7 @@ async function clearLocalBoard(): Promise<void> {
   useRoutinesStore.getState().resetForBoardSwitch();
   useCalendarEventsStore.getState().resetForBoardSwitch();
   clearFeedMemoryCaches();
+  await clearPlexToken();
 
   if (typeof localStorage !== 'undefined') {
     try {
@@ -1694,6 +1699,7 @@ async function pullFromCloudOnce(options?: { force?: boolean; overwriteLocal?: b
 
     const joiningExistingCloudBoard = localBoard === null && Boolean(dashRes.data);
     let hasUnsyncedLocalChanges = false;
+    let didMutateLocalCoreTables = switchingBoards || overwriteLocal;
 
     const cloudSettings = dashRes.data?.settings;
     if (cloudSettings && Object.keys(cloudSettings).length > 0) {
@@ -1724,6 +1730,7 @@ async function pullFromCloudOnce(options?: { force?: boolean; overwriteLocal?: b
       });
       setKnownCloudSettingsAt(dashboardId, cloudSettingsAt);
       if (acceptCloudSettings) {
+        didMutateLocalCoreTables = true;
         clearDirtySettingsKeys();
         const cloudPhotoType = dashRes.data.settings?.commonPhotoSourceType;
         const resolvedCommonPhotos =
@@ -1826,9 +1833,11 @@ async function pullFromCloudOnce(options?: { force?: boolean; overwriteLocal?: b
       }
 
       if (tabsToPut.length > 0) {
+        didMutateLocalCoreTables = true;
         await db.tabs.bulkPut(tabsToPut);
       }
       if (toDeleteTabIds.length > 0) {
+        didMutateLocalCoreTables = true;
         await db.tabs.bulkDelete(toDeleteTabIds);
       }
     }
@@ -2053,13 +2062,17 @@ async function pullFromCloudOnce(options?: { force?: boolean; overwriteLocal?: b
       }
 
       if (widgetsToPut.length > 0) {
+        didMutateLocalCoreTables = true;
         await db.widgets.bulkPut(widgetsToPut);
       }
       if (toDeleteWidgetIds.length > 0) {
+        didMutateLocalCoreTables = true;
         await db.widgets.bulkDelete(toDeleteWidgetIds);
       }
       if (wifiVaultKeysToDelete.size > 0) {
         await db.vault.bulkDelete([...wifiVaultKeysToDelete]).catch(() => {});
+        const survivingWidgets = await db.widgets.toArray().catch(() => []);
+        await cleanupOrphanedSharedHomelabCredentials(survivingWidgets).catch(() => {});
       }
     }
 
@@ -2110,9 +2123,11 @@ async function pullFromCloudOnce(options?: { force?: boolean; overwriteLocal?: b
       }
 
       if (notesToPut.length > 0) {
+        didMutateLocalCoreTables = true;
         await db.notes.bulkPut(notesToPut);
       }
       if (toDeleteNoteIds.length > 0) {
+        didMutateLocalCoreTables = true;
         await db.notes.bulkDelete(toDeleteNoteIds);
       }
     }
@@ -2164,7 +2179,7 @@ async function pullFromCloudOnce(options?: { force?: boolean; overwriteLocal?: b
 
     lastKnownCloudUpdatedAt = dashRes.data?.updated_at || null;
     setLocalBoard(dashboardId);
-    return { success: true, hasChanges: true, hasUnsyncedLocalChanges };
+    return { success: true, hasChanges: didMutateLocalCoreTables, hasUnsyncedLocalChanges };
   } catch (err: any) {
     console.error('Cloud pull failed:', err);
     return { success: false, error: err.message || 'Cloud pull failed' };

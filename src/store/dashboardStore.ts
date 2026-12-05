@@ -67,7 +67,10 @@ import {
   verifyPinSecure,
 } from '../utils/pinSecurity';
 import { getWifiVaultKey } from '../utils/wifiQr';
-import { getHomelabVaultKey } from '../utils/homelabVault';
+import {
+  cleanupOrphanedSharedHomelabCredentials,
+  getHomelabVaultKey,
+} from '../utils/homelabVault';
 import { parseVaultMediaKey } from '../utils/localMediaVault';
 import { useChoreStore, registerChorePersistListener } from './choreStore';
 import type { ChoreEngineSnapshot } from '../types/chores';
@@ -991,6 +994,9 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
       );
     if (vaultKeysToDeleteOnTabClose.length > 0) {
       await db.vault.bulkDelete(vaultKeysToDeleteOnTabClose).catch(() => {});
+      await cleanupOrphanedSharedHomelabCredentials(
+        get().widgets.filter((w) => w.tabId !== tabId)
+      ).catch(() => {});
     }
 
     const remainingTabs = get().tabs.filter((t) => t.id !== tabId);
@@ -1204,12 +1210,14 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
         'commonPhotoPlexConfig',
       ]);
       set({ settings: updated });
-      await db.settings
-        .put({
-          ...updated,
-          commonPhotos: stripEphemeralBlobPhotos(updated.commonPhotos),
-        })
-        .catch(() => {});
+      if (current.length === 0) {
+        await db.settings
+          .put({
+            ...updated,
+            commonPhotos: stripEphemeralBlobPhotos(updated.commonPhotos),
+          })
+          .catch(() => {});
+      }
     } else {
       // Specific Widget
       const widget = get().widgets.find((w) => w.id === targetWidgetId);
@@ -1249,17 +1257,19 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
       set({
         widgets: get().widgets.map((w) => (w.id === targetWidgetId ? updatedWidget : w)),
       });
-      await db.widgets
-        .put({
-          ...updatedWidget,
-          config: {
-            ...updatedWidget.config,
-            customPhotos: stripEphemeralBlobPhotos(combined),
-          },
-        })
-        .catch(() => {});
+      if (current.length === 0) {
+        await db.widgets
+          .put({
+            ...updatedWidget,
+            config: {
+              ...updatedWidget.config,
+              customPhotos: stripEphemeralBlobPhotos(combined),
+            },
+          })
+          .catch(() => {});
+      }
     }
-    get().saveLocalBackup({ ...(targetWidgetId ? { widgets: true } : { settings: true }) });
+    // Final IndexedDB flush and cloud backup happen on finalizePhotosToTarget to avoid O(N^2) writes.
   },
 
   finalizePhotosToTarget: async (targetWidgetId, allPhotos, sourceLabel, sourceUrl, sourceType, plexSyncConfig) => {
@@ -1415,7 +1425,12 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
       nightModeEnabled: Boolean(enabled),
     };
     set({ settings: updated });
-    await db.settings.put(updated).catch(() => {});
+    await db.settings
+      .put({
+        ...updated,
+        commonPhotos: stripEphemeralBlobPhotos(updated.commonPhotos),
+      })
+      .catch(() => {});
   },
 
   updateSettings: async (updates) => {
@@ -2047,14 +2062,23 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
             remoteWidget,
             ...get().deletedWidgets.filter((w) => w.id !== remoteWidget.id),
           ]);
+      const nextActiveWidgets = get().widgets.filter((w) => w.id !== remoteWidget.id);
       set({
-        widgets: get().widgets.filter((w) => w.id !== remoteWidget.id),
+        widgets: nextActiveWidgets,
         deletedWidgets: nextDeletedWidgets,
         deletedWidgetTimestamps: {
           ...get().deletedWidgetTimestamps,
           [remoteWidget.id]: recordedTombstone,
         },
       });
+      if (
+        existing?.type === 'homelab' ||
+        existing?.type === 'now_playing' ||
+        remoteWidget.type === 'homelab' ||
+        remoteWidget.type === 'now_playing'
+      ) {
+        void cleanupOrphanedSharedHomelabCredentials(nextActiveWidgets);
+      }
       if (remoteWidget.deleted_at) {
         db.widgets.put(remoteWidget).catch(() => {});
       } else {
@@ -2275,14 +2299,18 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
       updated_at: nowIso,
     };
     await db.widgets.put(updated).catch(() => {});
+    const remainingWidgets = get().widgets.filter((w) => w.id !== widgetId);
     set({
-      widgets: get().widgets.filter((w) => w.id !== widgetId),
+      widgets: remainingWidgets,
       deletedWidgets: [updated, ...get().deletedWidgets.filter((w) => w.id !== widgetId)],
       deletedWidgetTimestamps: {
         ...get().deletedWidgetTimestamps,
         [widgetId]: nowIso,
       },
     });
+    if (existing.type === 'homelab' || existing.type === 'now_playing') {
+      await cleanupOrphanedSharedHomelabCredentials(remainingWidgets).catch(() => {});
+    }
     get().saveLocalBackup({ widgets: true });
   },
 
@@ -2437,11 +2465,15 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
     await db.widgets.bulkPut(purgedRows).catch(() => {});
 
     const latest = get();
+    const remainingWidgets = latest.widgets.filter((w) => !idSet.has(w.id));
     set({
-      widgets: latest.widgets.filter((w) => !idSet.has(w.id)),
+      widgets: remainingWidgets,
       deletedWidgets: latest.deletedWidgets.filter((w) => !idSet.has(w.id)),
       deletedWidgetTimestamps: nextDeletedTimestamps,
     });
+    if (targets.some((w) => w.type === 'homelab' || w.type === 'now_playing')) {
+      await cleanupOrphanedSharedHomelabCredentials(remainingWidgets).catch(() => {});
+    }
     get().saveLocalBackup({ widgets: true });
   },
 

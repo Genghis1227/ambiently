@@ -150,12 +150,12 @@ html.reduce-visual-effects .backdrop-blur-xl {
   transform: translate3d(0, 0, 0) scale3d(1, 1, 1) rotate(var(--polaroid-rotate, 0deg));
   transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
   animation: ambiently-polaroid-enter 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  will-change: transform, opacity;
 }
 
 .ambiently-polaroid-card:hover {
   transform: translate3d(0, 0, 0) scale3d(1.14, 1.14, 1) rotate(0deg);
   z-index: 70 !important;
+  will-change: transform;
 }
 
 .ambiently-polaroid-card:active {

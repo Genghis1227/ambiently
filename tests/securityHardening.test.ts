@@ -137,7 +137,7 @@ describe('Web preview proxy (functions/api/web-proxy.ts)', () => {
       privateAllowed: async () => new Response('unused', { status: 500 }),
     });
     try {
-      const childLinkRes = await webProxy({
+      const crossSiteNoReferer = await webProxy({
         request: new Request('https://ambiently.example/api/web-proxy?url=' + encodeURIComponent('https://example.org/article'), {
           headers: {
             'Sec-Fetch-Dest': 'iframe',
@@ -145,10 +145,25 @@ describe('Web preview proxy (functions/api/web-proxy.ts)', () => {
           },
         }),
       });
+      assert.equal(crossSiteNoReferer.status, 403, 'cross-site iframe fetches without Referer must be rejected');
+
+      const childLinkRes = await webProxy({
+        request: new Request('https://ambiently.example/api/web-proxy?url=' + encodeURIComponent('https://example.org/article'), {
+          headers: {
+            'Sec-Fetch-Dest': 'iframe',
+            'Sec-Fetch-Site': 'same-origin',
+          },
+        }),
+      });
       assert.equal(childLinkRes.status, 200);
+      assert.doesNotMatch(
+        childLinkRes.headers.get('content-security-policy') || '',
+        /\ballow-popups\b/
+      );
       const html = await childLinkRes.text();
       assert.ok(!html.includes('https://evil.example/'), 'upstream <base> tag must be stripped');
       assert.ok(html.includes('<base href="https://example.org/article">'));
+      assert.ok(html.includes('ambiently:web-proxy-navigate'), 'proxied HTML links should postMessage parent for navigation');
     } finally {
       setGuardedFetch(null);
       resetApiRateLimitsForTests();

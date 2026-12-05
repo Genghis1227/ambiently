@@ -193,8 +193,40 @@ export function resolveAllowedHaServiceCall(
   return { domain, service: normalizedAction };
 }
 
+/**
+ * Parses and validates a Home Assistant base URL strictly as an origin (`scheme://host[:port]`)
+ * with no userinfo, path, query, or fragment. Trailing root slashes are stripped cleanly.
+ */
+export function parseStrictHomelabOrigin(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return '';
+    if (parsed.pathname.replace(/\/+$/, '') !== '') return '';
+    return parsed.origin.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
 export function normalizeHomelabBaseUrl(raw?: string): string {
-  return (raw || '').trim().replace(/\/+$/, '');
+  return parseStrictHomelabOrigin(raw);
+}
+
+function stripEmbeddedCredentialsFromUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    parsed.username = '';
+    parsed.password = '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
 }
 
 let homelabIdSeq = 0;
@@ -212,7 +244,8 @@ export function resolveHomelabServices(raw: unknown): HomelabServiceTarget[] {
     if (out.length >= MAX_HOMELAB_SERVICES) break;
     const item = raw[i] as Partial<HomelabServiceTarget> | null | undefined;
     if (!item || typeof item !== 'object') continue;
-    const url = typeof item.url === 'string' ? item.url.trim() : '';
+    const rawUrl = typeof item.url === 'string' ? item.url.trim() : '';
+    const url = rawUrl ? stripEmbeddedCredentialsFromUrl(rawUrl) : '';
     const name = typeof item.name === 'string' ? item.name.trim() : '';
     if (!url && !name) continue;
 
@@ -279,8 +312,9 @@ export function resolveHomelabCameras(raw: unknown): HomelabCameraTarget[] {
     const sourceType = item.sourceType === 'snapshot_url' ? 'snapshot_url' : 'ha_entity';
     const entityId =
       typeof item.entityId === 'string' ? item.entityId.trim().toLowerCase() : undefined;
-    const snapshotUrl =
+    const rawSnapshotUrl =
       typeof item.snapshotUrl === 'string' ? item.snapshotUrl.trim() : undefined;
+    const snapshotUrl = rawSnapshotUrl ? stripEmbeddedCredentialsFromUrl(rawSnapshotUrl) : undefined;
 
     if (sourceType === 'ha_entity') {
       if (!entityId || !isValidHomeAssistantCameraEntityId(entityId)) continue;

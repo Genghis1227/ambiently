@@ -20,6 +20,7 @@ import {
   encodeStrokePoints,
   normalizePointToBoard,
   renderChalkStrokesToCanvas,
+  renderSingleChalkStrokePoints,
   sanitizeChalkStrokes,
   simplifyPointsRDP,
   undoLastChalkStroke,
@@ -113,16 +114,29 @@ export const ChalkboardWidget: React.FC<ChalkboardWidgetProps> = ({
 
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const committedCacheRef = useRef<{
+    canvas: HTMLCanvasElement | null;
+    strokes: ReadonlyArray<ChalkStroke> | null;
+    targetW: number;
+    targetH: number;
+    dpr: number;
+  }>({ canvas: null, strokes: null, targetW: 0, targetH: 0, dpr: 1 });
+  const stageRectRef = useRef<DOMRect | null>(null);
+  const strokesRef = useRef<ChalkStroke[]>(strokes);
   const activePointerIdRef = useRef<number | null>(null);
   const draftPointsRef = useRef<BoardPoint[]>([]);
-  const draftStrokeRef = useRef<ChalkStroke | null>(null);
+  const draftMetaRef = useRef<Pick<ChalkStroke, 'id' | 'tool' | 'color' | 'size'> | null>(null);
   const strokeCounterRef = useRef(0);
   const rafDrawRef = useRef<number | null>(null);
   const clearConfirmTimerRef = useRef<number | null>(null);
   const canvasCssSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
 
   const drawCanvas = useCallback(
-    (strokeList: ReadonlyArray<ChalkStroke>, draft: ChalkStroke | null = null) => {
+    (
+      strokeList: ReadonlyArray<ChalkStroke>,
+      draftMeta: Pick<ChalkStroke, 'tool' | 'color' | 'size'> | null = null,
+      draftPoints: ReadonlyArray<BoardPoint> | null = null
+    ) => {
       const canvas = canvasRef.current;
       if (!canvas) return;
       const ctx = canvas.getContext('2d');
@@ -133,15 +147,57 @@ export const ChalkboardWidget: React.FC<ChalkboardWidgetProps> = ({
       const cssHeight = canvasCssSizeRef.current.height;
       if (cssWidth <= 0 || cssHeight <= 0) return;
 
+      const targetW = canvas.width;
+      const targetH = canvas.height;
+      const cache = committedCacheRef.current;
+
+      if (
+        cache.strokes !== strokeList ||
+        cache.targetW !== targetW ||
+        cache.targetH !== targetH ||
+        cache.dpr !== dpr ||
+        !cache.canvas
+      ) {
+        if (typeof document !== 'undefined') {
+          const offscreen = cache.canvas || document.createElement('canvas');
+          if (offscreen.width !== targetW || offscreen.height !== targetH) {
+            offscreen.width = targetW;
+            offscreen.height = targetH;
+          }
+          const offCtx = offscreen.getContext('2d');
+          if (offCtx) {
+            offCtx.save();
+            offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            renderChalkStrokesToCanvas(offCtx, cssWidth, cssHeight, strokeList, null);
+            offCtx.restore();
+            cache.canvas = offscreen;
+            cache.strokes = strokeList;
+            cache.targetW = targetW;
+            cache.targetH = targetH;
+            cache.dpr = dpr;
+          }
+        }
+      }
+
       ctx.save();
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      renderChalkStrokesToCanvas(ctx, cssWidth, cssHeight, strokeList, draft);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, targetW, targetH);
+      if (cache.canvas && targetW > 0 && targetH > 0) {
+        ctx.drawImage(cache.canvas, 0, 0);
+      }
       ctx.restore();
+
+      if (draftMeta && draftPoints && draftPoints.length > 0) {
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        renderSingleChalkStrokePoints(ctx, cssWidth, cssHeight, draftMeta, draftPoints);
+        ctx.restore();
+      }
     },
     []
   );
 
-  // Sync canvas dimensions cleanly via ResizeObserver and redraw on finalized strokes changes
+  // Sync canvas dimensions once on mount/resize without tearing down observer on every stroke
   useEffect(() => {
     const stage = stageRef.current;
     const canvas = canvasRef.current;
@@ -149,6 +205,7 @@ export const ChalkboardWidget: React.FC<ChalkboardWidgetProps> = ({
 
     const syncCanvasDimensions = () => {
       const rect = stage.getBoundingClientRect();
+      stageRectRef.current = rect;
       const cssW = Math.max(1, Math.round(rect.width));
       const cssH = Math.max(1, Math.round(rect.height));
       const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
@@ -159,7 +216,7 @@ export const ChalkboardWidget: React.FC<ChalkboardWidgetProps> = ({
         canvas.height = targetH;
       }
       canvasCssSizeRef.current = { width: cssW, height: cssH };
-      drawCanvas(strokes, draftStrokeRef.current);
+      drawCanvas(strokesRef.current, draftMetaRef.current, draftPointsRef.current);
     };
 
     syncCanvasDimensions();
@@ -167,6 +224,11 @@ export const ChalkboardWidget: React.FC<ChalkboardWidgetProps> = ({
     const observer = new ResizeObserver(syncCanvasDimensions);
     observer.observe(stage);
     return () => observer.disconnect();
+  }, [drawCanvas]);
+
+  useEffect(() => {
+    strokesRef.current = strokes;
+    drawCanvas(strokes, draftMetaRef.current, draftPointsRef.current);
   }, [strokes, drawCanvas]);
 
   useEffect(() => {
@@ -184,7 +246,7 @@ export const ChalkboardWidget: React.FC<ChalkboardWidgetProps> = ({
     if (rafDrawRef.current !== null || typeof window === 'undefined') return;
     rafDrawRef.current = window.requestAnimationFrame(() => {
       rafDrawRef.current = null;
-      drawCanvas(strokes, draftStrokeRef.current);
+      drawCanvas(strokesRef.current, draftMetaRef.current, draftPointsRef.current);
     });
   };
 
@@ -196,6 +258,7 @@ export const ChalkboardWidget: React.FC<ChalkboardWidgetProps> = ({
   const finishActiveStroke = (pointerId: number) => {
     if (activePointerIdRef.current !== pointerId) return;
     activePointerIdRef.current = null;
+    stageRectRef.current = null;
 
     const canvas = canvasRef.current;
     if (canvas) {
@@ -209,12 +272,12 @@ export const ChalkboardWidget: React.FC<ChalkboardWidgetProps> = ({
     }
 
     const rawPoints = draftPointsRef.current;
-    const activeDraft = draftStrokeRef.current;
+    const activeDraft = draftMetaRef.current;
     draftPointsRef.current = [];
-    draftStrokeRef.current = null;
+    draftMetaRef.current = null;
 
     if (!activeDraft || rawPoints.length === 0) {
-      drawCanvas(strokes, null);
+      drawCanvas(strokesRef.current, null, null);
       return;
     }
 
@@ -236,6 +299,7 @@ export const ChalkboardWidget: React.FC<ChalkboardWidgetProps> = ({
     const canvas = canvasRef.current;
     if (!stage || !canvas) return;
     const rect = stage.getBoundingClientRect();
+    stageRectRef.current = rect;
     const firstPt = normalizePointToBoard(e.clientX, e.clientY, rect);
 
     activePointerIdRef.current = e.pointerId;
@@ -243,12 +307,11 @@ export const ChalkboardWidget: React.FC<ChalkboardWidgetProps> = ({
     const strokeId = `ch-${Date.now().toString(36)}-${strokeCounterRef.current}`;
 
     draftPointsRef.current = [firstPt];
-    draftStrokeRef.current = {
+    draftMetaRef.current = {
       id: strokeId,
       tool: activeTool,
       color: activeColor,
       size: activeSize,
-      points: encodeStrokePoints([firstPt]),
     };
 
     try {
@@ -257,16 +320,17 @@ export const ChalkboardWidget: React.FC<ChalkboardWidgetProps> = ({
       // Ignore synthetic event environments lacking pointer capture
     }
 
-    drawCanvas(strokes, draftStrokeRef.current);
+    drawCanvas(strokesRef.current, draftMetaRef.current, draftPointsRef.current);
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (activePointerIdRef.current !== e.pointerId || !draftStrokeRef.current) return;
+    if (activePointerIdRef.current !== e.pointerId || !draftMetaRef.current) return;
     e.stopPropagation();
     const stage = stageRef.current;
     if (!stage) return;
 
-    const rect = stage.getBoundingClientRect();
+    const rect = stageRectRef.current ?? stage.getBoundingClientRect();
+    stageRectRef.current = rect;
     const pt = normalizePointToBoard(e.clientX, e.clientY, rect);
     const pts = draftPointsRef.current;
     const last = pts[pts.length - 1];
@@ -275,10 +339,6 @@ export const ChalkboardWidget: React.FC<ChalkboardWidgetProps> = ({
     }
 
     pts.push(pt);
-    draftStrokeRef.current = {
-      ...draftStrokeRef.current,
-      points: encodeStrokePoints(pts),
-    };
     scheduleDraftRender();
   };
 
