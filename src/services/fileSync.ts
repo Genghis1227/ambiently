@@ -299,16 +299,32 @@ export async function restoreBackupToDatabase(
         existingSettings?.externalBrowserLinksPolicy ||
         settingsToSave.externalBrowserLinksPolicy ||
         'auto';
-      // If clearPinLock is enabled or if PIN was not active in backup, purge all PIN lock residue
-      if (options?.clearPinLock || !settingsToSave.pinLockEnabled || !settingsToSave.pinHash) {
+      // Clear PIN locks only when explicitly requested, or when neither backup nor device has an active PIN.
+      // Exported backups strip PIN hashes by design, so preserve the existing kiosk PIN when clearPinLock is false.
+      if (options?.clearPinLock) {
         settingsToSave.pinLockEnabled = false;
         settingsToSave.pinHash = null;
         settingsToSave.lockCanvasEditing = false;
         settingsToSave.lockFullscreenKiosk = false;
         settingsToSave.lockSettingsAccess = true;
         settingsToSave.settingsPinOptOut = false;
-      } else {
+      } else if (settingsToSave.pinLockEnabled && settingsToSave.pinHash) {
         settingsToSave = normalizePinLockSettings(settingsToSave).settings;
+      } else if (existingSettings?.pinLockEnabled && existingSettings.pinHash) {
+        settingsToSave.pinLockEnabled = true;
+        settingsToSave.pinHash = existingSettings.pinHash;
+        settingsToSave.lockCanvasEditing = Boolean(existingSettings.lockCanvasEditing);
+        settingsToSave.lockFullscreenKiosk = existingSettings.lockFullscreenKiosk !== false;
+        settingsToSave.lockSettingsAccess = existingSettings.lockSettingsAccess !== false;
+        settingsToSave.settingsPinOptOut = Boolean(existingSettings.settingsPinOptOut);
+        settingsToSave = normalizePinLockSettings(settingsToSave).settings;
+      } else {
+        settingsToSave.pinLockEnabled = false;
+        settingsToSave.pinHash = null;
+        settingsToSave.lockCanvasEditing = false;
+        settingsToSave.lockFullscreenKiosk = false;
+        settingsToSave.lockSettingsAccess = true;
+        settingsToSave.settingsPinOptOut = false;
       }
       if (settingsToSave.commonPhotoSourceType === 'curated' && !settingsToSave.commonPhotoCuratedCategory) {
         settingsToSave.commonPhotoCuratedCategory =

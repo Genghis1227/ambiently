@@ -1486,7 +1486,9 @@ export const WidgetSettingsModal: React.FC<WidgetSettingsModalProps> = ({
           ...(boundOrigin ? { boundOrigin } : {}),
         });
       } else {
-        void deleteHomelabCredentialsFromVault(widget.id);
+        void deleteHomelabCredentialsFromVault(widget.id, {
+          clearSharedOrigin: boundOrigin ?? null,
+        });
       }
     } else if (effectiveType === 'now_playing') {
       configUpdates = stripHomelabCredentialsFromConfig(configUpdates);
@@ -1510,7 +1512,9 @@ export const WidgetSettingsModal: React.FC<WidgetSettingsModalProps> = ({
           ...(boundOrigin ? { boundOrigin } : {}),
         });
       } else {
-        void deleteHomelabCredentialsFromVault(widget.id);
+        void deleteHomelabCredentialsFromVault(widget.id, {
+          clearSharedOrigin: boundOrigin ?? null,
+        });
       }
     }
 

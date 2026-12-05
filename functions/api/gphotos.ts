@@ -175,9 +175,10 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
   } catch (err: any) {
     const fetchError = externalFetchErrorResponse(err);
     if (fetchError) return fetchError;
+    console.error('[api/gphotos] Parsing error:', err);
     return new Response(
-      JSON.stringify({ error: `Google Photos parsing error: ${err.message}` }),
-      { status: 500, headers: { 'Content-Type': 'application/json' } }
+      JSON.stringify({ error: 'Google Photos parsing failed.' }),
+      { status: 500, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } }
     );
   }
 }

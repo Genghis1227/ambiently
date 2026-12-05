@@ -24,7 +24,7 @@ interface PagesContext {
 const SANDBOXED_PAGE_HEADERS: Record<string, string> = {
   // No allow-same-origin: the page gets an anonymous origin with no access to Ambiently's storage,
   // and frame-ancestors 'self' prevents external sites from embedding /api/web-proxy.
-  'Content-Security-Policy': "sandbox allow-scripts allow-forms allow-popups; frame-ancestors 'self'",
+  'Content-Security-Policy': "sandbox allow-scripts allow-forms; frame-ancestors 'self'",
   'X-Content-Type-Options': 'nosniff',
   'Cross-Origin-Resource-Policy': 'same-origin',
   'Referrer-Policy': 'no-referrer',
@@ -54,6 +54,13 @@ const FRAME_FORBIDDEN_HTML =
 function refuseNonFrameRequests(request: Request): Response | null {
   const keyError = verifyOptionalServerApiKey(request);
   if (keyError) {
+    if (keyError.status === 429) {
+      return htmlResponse(
+        '<!DOCTYPE html><html><body style="font-family:sans-serif;padding:2rem;background:#090d16;color:#cbd5e1;">Too many unauthorized requests. Please wait a moment.</body></html>',
+        429,
+        { 'Retry-After': '60', 'Cache-Control': 'private, no-store' }
+      );
+    }
     return htmlResponse(
       '<!DOCTYPE html><html><body style="font-family:sans-serif;padding:2rem;background:#090d16;color:#cbd5e1;">Unauthorized</body></html>',
       401,
@@ -63,6 +70,11 @@ function refuseNonFrameRequests(request: Request): Response | null {
 
   const dest = (request.headers.get('Sec-Fetch-Dest') || '').trim().toLowerCase();
   if (dest !== 'iframe' && dest !== 'frame') {
+    return htmlResponse(FRAME_FORBIDDEN_HTML, 403);
+  }
+
+  const secFetchSite = (request.headers.get('Sec-Fetch-Site') || '').trim().toLowerCase();
+  if (secFetchSite === 'cross-site') {
     return htmlResponse(FRAME_FORBIDDEN_HTML, 403);
   }
 
@@ -87,11 +99,6 @@ function refuseNonFrameRequests(request: Request): Response | null {
     } catch {
       return htmlResponse(FRAME_FORBIDDEN_HTML, 403);
     }
-  }
-
-  const secFetchSite = (request.headers.get('Sec-Fetch-Site') || '').trim().toLowerCase();
-  if (secFetchSite === 'cross-site' && (Boolean(referer) || (Boolean(origin) && origin !== 'null'))) {
-    return htmlResponse(FRAME_FORBIDDEN_HTML, 403);
   }
 
   const rateLimited = checkApiRateLimit(request, '/api/web-proxy', 60, 60_000);
@@ -219,34 +226,40 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
 
     let html = fetchRes.text;
     const finalUrl = fetchRes.url || normalizedUrl;
-    // The page's own origin is anonymous in the sandbox, so links are pointed back at the proxy by
-    // the address it was served from
-    const proxyPrefix = JSON.stringify(`${urlObj.origin}/api/web-proxy?url=`).replace(/</g, '\\u003c');
+    const expectedHostOrigin = JSON.stringify(urlObj.origin).replace(/</g, '\\u003c');
 
-    // Prepare injected base tag & anti-frame-buster script
+    // Prepare injected base tag & anti-frame-buster script.
+    // Link clicks post the target URL to the Ambiently parent modal so every proxy load stays
+    // strictly Sec-Fetch-Site: same-origin.
     const injectedCode = `
   <base href="${escapeHtml(finalUrl)}">
   <script>
-    // Guard against frame-busting scripts that attempt to hijack the kiosk window
-    try {
-      Object.defineProperty(window, 'top', { get: function() { return window.self; } });
-      Object.defineProperty(window, 'parent', { get: function() { return window.self; } });
-    } catch (e) {}
-
-    // Rewrite internal link clicks so browsing within the preview stays proxied
-    document.addEventListener('click', function(e) {
-      var a = e.target && e.target.closest('a');
-      if (!a) return;
-      var href = a.getAttribute('href');
-      if (!href || href.startsWith('#') || href.startsWith('javascript:')) return;
+    (function() {
+      var realParent = null;
+      try { realParent = window.parent; } catch (e) {}
       try {
-        var abs = new URL(href, document.baseURI).href;
-        if (abs.startsWith('http://') || abs.startsWith('https://')) {
-          a.href = ${proxyPrefix} + encodeURIComponent(abs);
-          a.target = '_self';
-        }
-      } catch (err) {}
-    }, true);
+        Object.defineProperty(window, 'top', { get: function() { return window.self; } });
+        Object.defineProperty(window, 'parent', { get: function() { return window.self; } });
+      } catch (e) {}
+      try {
+        window.open = function() { return null; };
+      } catch (e) {}
+
+      document.addEventListener('click', function(e) {
+        var a = e.target && e.target.closest('a');
+        if (!a) return;
+        var href = a.getAttribute('href');
+        if (!href || href.startsWith('#') || /^javascript:/i.test(href)) return;
+        try {
+          var abs = new URL(href, document.baseURI).href;
+          if ((abs.startsWith('http://') || abs.startsWith('https://')) && realParent) {
+            e.preventDefault();
+            e.stopPropagation();
+            realParent.postMessage({ type: 'ambiently:web-proxy-navigate', url: abs }, ${expectedHostOrigin});
+          }
+        } catch (err) {}
+      }, true);
+    })();
   </script>`;
 
     // Strip existing upstream <base> tags before injecting our base URL so relative resolution cannot be hijacked

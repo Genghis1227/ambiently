@@ -132,8 +132,10 @@ function jsonNoStoreResponse(body: string, status: number = 200): Response {
 }
 
 // Repeating events are generated from their first occurrence, so an old series has to be walked
-// forward to reach the display window. This only stops a rule that would otherwise never end.
+// forward to reach the display window. Global caps bound both per-series and whole-feed CPU time.
 const MAX_OCCURRENCES_SCANNED = 20000;
+const MAX_TOTAL_OCCURRENCES_SCANNED = 50000;
+const MAX_PARSED_EVENTS = 5000;
 
 function isCancelled(component: any): boolean {
   return String(component.getFirstPropertyValue('status') || '').toUpperCase() === 'CANCELLED';
@@ -421,7 +423,12 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
         }
       }
 
+      let totalScanned = 0;
+
       for (const v of vevents) {
+        if (parsedEvents.length >= MAX_PARSED_EVENTS || totalScanned >= MAX_TOTAL_OCCURRENCES_SCANNED) {
+          break;
+        }
         try {
           const uid = String(v.getFirstPropertyValue('uid') || '');
           const isOverride = v.hasProperty('recurrence-id');
@@ -443,8 +450,14 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
             let nextTime: any;
             let scanned = 0;
 
-            while ((nextTime = iter.next()) && scanned < MAX_OCCURRENCES_SCANNED) {
+            while (
+              (nextTime = iter.next()) &&
+              scanned < MAX_OCCURRENCES_SCANNED &&
+              totalScanned < MAX_TOTAL_OCCURRENCES_SCANNED &&
+              parsedEvents.length < MAX_PARSED_EVENTS
+            ) {
               scanned++;
+              totalScanned++;
               // Cheap skip for occurrences long before the window. The year of margin leaves room
               // for an override that moves an old occurrence into it.
               if (nextTime.year < rangeStart.getUTCFullYear() - 1) continue;
@@ -547,9 +560,10 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
         }
         return { status, body: await fetchError.text() };
       }
+      console.error('[api/ical] Calendar parsing error:', err);
       return {
         status: 500,
-        body: JSON.stringify({ error: `Calendar parsing error: ${err.message}` }),
+        body: JSON.stringify({ error: 'Calendar parsing error.' }),
       };
     }
   })().finally(() => {

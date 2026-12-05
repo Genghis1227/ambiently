@@ -98,6 +98,45 @@ function readPackageVersion(): string {
 const APP_VERSION = readPackageVersion();
 const gzipAsync = promisify(zlib.gzip);
 const staticGzipCache = new Map<string, { etag: string; buf: Buffer }>();
+const GZIP_API_MIN_BYTES = 1024;
+const COMPRESSIBLE_API_MIME_RE = /^(?:application\/json|application\/xml|text\/)/i;
+
+/**
+ * Validates that an HTTP Host header matches a plain hostname[:port] or [ipv6][:port]
+ * without userinfo (`@`), path separators, query strings, fragments, or whitespace.
+ */
+export function parseValidatedHostHeader(rawHost: string | undefined): string | null {
+  const host = (rawHost || '').trim();
+  if (!host || host.length > 255) return null;
+  if (/[\s@/?#\\]/.test(host)) return null;
+  if (!/^(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)(?::(\d{1,5}))?$/.test(host)) {
+    return null;
+  }
+  const portMatch = host.match(/:(\d{1,5})$/);
+  if (portMatch) {
+    const port = Number(portMatch[1]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  }
+  return host;
+}
+
+/**
+ * Checks optional `AMBIENTLY_ALLOWED_HOSTS` allowlist (comma-separated hostnames or host:port).
+ */
+export function isHostAllowedByEnv(validHost: string, allowedHostsRaw = process.env.AMBIENTLY_ALLOWED_HOSTS): boolean {
+  const raw = (allowedHostsRaw || '').trim();
+  if (!raw) return true;
+  const normalizedHost = validHost.toLowerCase();
+  const hostnameOnly = normalizedHost.startsWith('[')
+    ? normalizedHost.replace(/\]:\d+$/, ']')
+    : normalizedHost.replace(/:\d+$/, '');
+  const allowed = raw
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  if (allowed.length === 0) return true;
+  return allowed.includes(normalizedHost) || allowed.includes(hostnameOnly);
+}
 const MAX_GZIP_CACHE_ITEMS = 96;
 
 function buildRuntimeConfigScript(): string {
@@ -396,7 +435,20 @@ async function handleApiRoute(
 
   try {
     const protocol = isHttpsRequest(req) ? 'https' : 'http';
-    const host = String(req.headers.host || 'localhost').trim() || 'localhost';
+    const rawHost = req.headers.host || 'localhost';
+    const host = parseValidatedHostHeader(typeof rawHost === 'string' ? rawHost : String(rawHost));
+    if (!host) {
+      applyApiSecurityHeaders(res);
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Bad Request: Invalid Host header' }));
+      return;
+    }
+    if (!isHostAllowedByEnv(host)) {
+      applyApiSecurityHeaders(res);
+      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Forbidden: Host is not in AMBIENTLY_ALLOWED_HOSTS' }));
+      return;
+    }
     let fullUrl: URL;
     try {
       fullUrl = new URL(req.url || '/', `${protocol}://${host}`);
@@ -441,7 +493,23 @@ async function handleApiRoute(
       res.setHeader(key, val);
     });
     applyApiSecurityHeaders(res);
-    const bodyBuffer = Buffer.from(await webResponse.arrayBuffer());
+    let bodyBuffer: Buffer<ArrayBufferLike> = Buffer.from(await webResponse.arrayBuffer());
+    const contentType = (webResponse.headers.get('content-type') || '').trim();
+    const hasEncoding = webResponse.headers.has('content-encoding');
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    if (
+      !hasEncoding &&
+      acceptEncoding.includes('gzip') &&
+      bodyBuffer.byteLength >= GZIP_API_MIN_BYTES &&
+      COMPRESSIBLE_API_MIME_RE.test(contentType)
+    ) {
+      const compressed = await gzipAsync(bodyBuffer);
+      if (compressed.byteLength < bodyBuffer.byteLength) {
+        bodyBuffer = compressed;
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+      }
+    }
     res.setHeader('Content-Length', bodyBuffer.byteLength);
     res.end(bodyBuffer);
   } catch (err) {
@@ -574,6 +642,15 @@ if (isMainEntry) {
     console.log(
       `🚀 Ambiently v${APP_VERSION} self-hosted server listening on http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`
     );
+    if (
+      process.env.AMBIENTLY_ALLOW_PRIVATE_FEEDS === 'true' &&
+      !process.env.AMBIENTLY_ALLOWED_HOSTS?.trim() &&
+      !process.env.AMBIENTLY_API_KEY?.trim()
+    ) {
+      console.warn(
+        '[ambiently-security] AMBIENTLY_ALLOW_PRIVATE_FEEDS=true is enabled without AMBIENTLY_ALLOWED_HOSTS or AMBIENTLY_API_KEY. Set AMBIENTLY_ALLOWED_HOSTS (or AMBIENTLY_API_KEY) on LAN hosts to mitigate DNS rebinding.'
+      );
+    }
   });
 
   const shutdown = (signal: string) => {

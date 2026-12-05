@@ -122,14 +122,23 @@ export function applyPinLockTransition(
 }
 
 /**
+ * Returns true whenever a Parent PIN is currently configured and enabled on this device,
+ * independent of `settingsPinOptOut`.
+ */
+export function hasActiveParentPin(
+  settings: Pick<AppSettings, 'pinLockEnabled' | 'pinHash'> | null | undefined
+): boolean {
+  return Boolean(settings?.pinLockEnabled && settings?.pinHash);
+}
+
+/**
  * Returns true when opening Command Center Settings / Share / Plex Pairing must prompt for the Parent PIN.
  */
 export function isSettingsPinRequired(
   settings: Pick<AppSettings, 'pinLockEnabled' | 'pinHash' | 'lockSettingsAccess' | 'settingsPinOptOut'>
 ): boolean {
   return Boolean(
-    settings.pinLockEnabled &&
-      settings.pinHash &&
+    hasActiveParentPin(settings) &&
       !settings.settingsPinOptOut &&
       settings.lockSettingsAccess !== false
   );

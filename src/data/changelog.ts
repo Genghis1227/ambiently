@@ -11,6 +11,16 @@ export { APP_VERSION };
 
 export const RELEASES: ReleaseEntry[] = [
   {
+    version: "v0.8.15",
+    date: "December 5, 2026",
+    title: "Edge/API Security Hardening, Kiosk PIN Lock Coverage & 24/7 Performance",
+    highlights: [
+      "Edge, Self-Hosted Server & Proxy Security: Added baseline /api/* security headers middleware, strict Host / AMBIENTLY_ALLOWED_HOSTS DNS-rebinding checks, failed API-key rate limiting, expanded SSRF/metadata IP blocks, 32 KB Homelab body caps + raster magic-byte validation, cross-site web-proxy blocking with postMessage link navigation, and global iCal expansion limits.",
+      "Expanded Kiosk PIN, Vault & Canvas Lock Hardening: Enforced Parent PIN checks on Homelab/Now Playing controls (even when Settings lock is opted out), fullscreen kiosk exit, and dock visibility; stripped embedded URL credentials, cleaned orphaned Home Assistant vault tokens on widget/canvas removal, preserved Parent PINs across backup restores, and locked desktop/mobile editing controls consistently under Canvas Lock.",
+      "24/7 Kiosk Performance & Service Worker Efficiency: Isolated shared clocks away from root/parent components, added single-pass calendar grid bucketing, offscreen chalkboard stroke caching, ref-backed card z-order & night snooze timers, lazy soundscape Web Audio channels, ha_media_player artwork caching, Workbox precache exclusions, and gzipped /api/* responses.",
+    ],
+  },
+  {
     version: "v0.8.14",
     date: "December 1, 2026",
     title: "Keep Mouse Cursor Visible in GIF Picker & Modal Dialogs",

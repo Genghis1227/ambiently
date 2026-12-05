@@ -25,6 +25,7 @@ interface StickyNotesWidgetProps {
   onPinNoteToCanvas?: (noteId: string) => void;
   onUnpinNoteFromCanvas?: (noteId: string) => void;
   isLight?: boolean;
+  isCanvasLocked?: boolean;
 }
 
 const COLOR_PALETTE = [
@@ -46,6 +47,7 @@ export const StickyNotesWidget: React.FC<StickyNotesWidgetProps> = ({
   onPinNoteToCanvas,
   onUnpinNoteFromCanvas,
   isLight = false,
+  isCanvasLocked = false,
 }) => {
   const [activeTab, setActiveTab] = useState<'active' | 'trash'>('active');
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
@@ -76,6 +78,7 @@ export const StickyNotesWidget: React.FC<StickyNotesWidgetProps> = ({
   });
 
   const handleCreate = () => {
+    if (isCanvasLocked) return;
     if (!newTitle.trim() && !newContent.trim() && tempChecklist.length === 0 && !isShoppingList) return;
 
     let expiresAt: string | null = null;
@@ -224,7 +227,7 @@ export const StickyNotesWidget: React.FC<StickyNotesWidgetProps> = ({
           </button>
         </div>
 
-        {activeTab === 'active' && !isCreating && (
+        {!isCanvasLocked && activeTab === 'active' && !isCreating && (
           <button
             onClick={() => setIsCreating(true)}
             className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white shadow-sm transition-all cursor-pointer shrink-0"
@@ -234,7 +237,7 @@ export const StickyNotesWidget: React.FC<StickyNotesWidgetProps> = ({
           </button>
         )}
 
-        {activeTab === 'trash' && trashNotes.length > 0 && (onPermanentlyDeleteNotes || onPermanentlyDeleteNote) && (
+        {!isCanvasLocked && activeTab === 'trash' && trashNotes.length > 0 && (onPermanentlyDeleteNotes || onPermanentlyDeleteNote) && (
           confirmDeleteAll ? (
             <div className="flex items-center gap-1 shrink-0">
               <button
@@ -510,9 +513,37 @@ export const StickyNotesWidget: React.FC<StickyNotesWidgetProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center justify-between pt-2 border-t border-black/5 mt-1">
-                      {note.isPinnedToCanvas !== false ? (
-                        <div className="flex items-center gap-1">
+                    {!isCanvasLocked && (
+                      <div className="flex items-center justify-between pt-2 border-t border-black/5 mt-1">
+                        {note.isPinnedToCanvas !== false ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onPinNoteToCanvas
+                                  ? onPinNoteToCanvas(note.id)
+                                  : onUpdateNote(note.id, { isPinnedToCanvas: true })
+                              }
+                              className="flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-950 border border-emerald-600/20 transition-all cursor-pointer"
+                              title="Pinned on board (click to bring to front and highlight on canvas)"
+                            >
+                              <Pin className="w-2.5 h-2.5 text-emerald-800" />
+                              <span>On Board</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUnpinNoteFromCanvas
+                                  ? onUnpinNoteFromCanvas(note.id)
+                                  : onUpdateNote(note.id, { isPinnedToCanvas: false })
+                              }
+                              className="flex items-center justify-center p-0.5 rounded-md hover:bg-black/10 text-gray-600 hover:text-red-700 transition-all cursor-pointer"
+                              title="Close from board (remains in Notes Tile)"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ) : (
                           <button
                             type="button"
                             onClick={() =>
@@ -520,64 +551,38 @@ export const StickyNotesWidget: React.FC<StickyNotesWidgetProps> = ({
                                 ? onPinNoteToCanvas(note.id)
                                 : onUpdateNote(note.id, { isPinnedToCanvas: true })
                             }
-                            className="flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-950 border border-emerald-600/20 transition-all cursor-pointer"
-                            title="Pinned on board (click to bring to front and highlight on canvas)"
+                            className="flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-600 hover:bg-blue-500 text-white shadow-sm shadow-blue-500/25 transition-all cursor-pointer"
+                            title="Pin note onto corkboard canvas"
                           >
-                            <Pin className="w-2.5 h-2.5 text-emerald-800" />
-                            <span>On Board</span>
+                            <Pin className="w-2.5 h-2.5" />
+                            <span>Pin to Board</span>
+                          </button>
+                        )}
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleDuplicateTileNote(note)}
+                            className="text-gray-700 hover:text-blue-800 p-0.5 rounded transition-all cursor-pointer"
+                            title={
+                              note.expiresAt
+                                ? 'Duplicate note (+1 day)'
+                                : 'Duplicate note'
+                            }
+                          >
+                            <Copy className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
-                            onClick={() =>
-                              onUnpinNoteFromCanvas
-                                ? onUnpinNoteFromCanvas(note.id)
-                                : onUpdateNote(note.id, { isPinnedToCanvas: false })
-                            }
-                            className="flex items-center justify-center p-0.5 rounded-md hover:bg-black/10 text-gray-600 hover:text-red-700 transition-all cursor-pointer"
-                            title="Close from board (remains in Notes Tile)"
+                            onClick={() => onDeleteNote(note.id)}
+                            className="text-gray-700 hover:text-red-700 p-0.5 rounded transition-all cursor-pointer"
+                            title="Archive note"
                           >
-                            <X className="w-3 h-3" />
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onPinNoteToCanvas
-                              ? onPinNoteToCanvas(note.id)
-                              : onUpdateNote(note.id, { isPinnedToCanvas: true })
-                          }
-                          className="flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-600 hover:bg-blue-500 text-white shadow-sm shadow-blue-500/25 transition-all cursor-pointer"
-                          title="Pin note onto corkboard canvas"
-                        >
-                          <Pin className="w-2.5 h-2.5" />
-                          <span>Pin to Board</span>
-                        </button>
-                      )}
-
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => handleDuplicateTileNote(note)}
-                          className="text-gray-700 hover:text-blue-800 p-0.5 rounded transition-all cursor-pointer"
-                          title={
-                            note.expiresAt
-                              ? 'Duplicate note (+1 day)'
-                              : 'Duplicate note'
-                          }
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteNote(note.id)}
-                          className="text-gray-700 hover:text-red-700 p-0.5 rounded transition-all cursor-pointer"
-                          title="Archive note"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
                       </div>
-                    </div>
+                    )}
                   </div>
                 );
               })
@@ -602,29 +607,31 @@ export const StickyNotesWidget: React.FC<StickyNotesWidgetProps> = ({
                       : 'Archived'}
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onUpdateNote(note.id, { archivedAt: null, expiresAt: null })}
-                    className={`px-2 py-1 rounded-lg border text-xs font-semibold cursor-pointer transition-all ${
-                      isLight
-                        ? 'bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-700'
-                        : 'bg-blue-600/20 hover:bg-blue-600/30 border-blue-500/40 text-blue-300'
-                    }`}
-                  >
-                    Restore
-                  </button>
-                  {onPermanentlyDeleteNote && (
+                {!isCanvasLocked && (
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => onPermanentlyDeleteNote(note.id)}
-                      className="p-1.5 rounded-lg text-gray-500 hover:text-red-400 hover:bg-red-500/10 cursor-pointer transition-all"
-                      title="Delete permanently"
+                      onClick={() => onUpdateNote(note.id, { archivedAt: null, expiresAt: null })}
+                      className={`px-2 py-1 rounded-lg border text-xs font-semibold cursor-pointer transition-all ${
+                        isLight
+                          ? 'bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-700'
+                          : 'bg-blue-600/20 hover:bg-blue-600/30 border-blue-500/40 text-blue-300'
+                      }`}
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      Restore
                     </button>
-                  )}
-                </div>
+                    {onPermanentlyDeleteNote && (
+                      <button
+                        type="button"
+                        onClick={() => onPermanentlyDeleteNote(note.id)}
+                        className="p-1.5 rounded-lg text-gray-500 hover:text-red-400 hover:bg-red-500/10 cursor-pointer transition-all"
+                        title="Delete permanently"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             ))
           )}

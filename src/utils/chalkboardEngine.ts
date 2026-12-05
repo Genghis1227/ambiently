@@ -271,6 +271,54 @@ function traceSmoothStrokePath(
   ctx.stroke();
 }
 
+export function renderSingleChalkStrokePoints(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  style: Pick<ChalkStroke, 'tool' | 'color' | 'size'>,
+  points: ReadonlyArray<BoardPoint>
+): void {
+  if (width <= 0 || height <= 0 || points.length === 0) return;
+
+  const minDim = Math.min(width, height);
+  const baseWidth = getBrushWidthPx(style.size, style.tool, minDim);
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (style.tool === 'eraser') {
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = '#000000';
+    ctx.fillStyle = '#000000';
+    ctx.lineWidth = baseWidth;
+    traceSmoothStrokePath(ctx, points, width, height);
+  } else if (style.tool === 'chalk') {
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.strokeStyle = style.color;
+    ctx.fillStyle = style.color;
+
+    // Soft chalk dust halo
+    ctx.globalAlpha = 0.22;
+    ctx.lineWidth = baseWidth * 1.4;
+    traceSmoothStrokePath(ctx, points, width, height);
+
+    // Textured chalk core
+    ctx.globalAlpha = 0.88;
+    ctx.lineWidth = baseWidth;
+    traceSmoothStrokePath(ctx, points, width, height);
+  } else {
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 0.96;
+    ctx.strokeStyle = style.color;
+    ctx.fillStyle = style.color;
+    ctx.lineWidth = baseWidth;
+    traceSmoothStrokePath(ctx, points, width, height);
+  }
+
+  ctx.restore();
+}
+
 /**
  * Renders finalized and optional active strokes onto a 2D canvas using quadratic Bezier
  * midpoint smoothing and destination-out erasing for clean Sticker Mode compositing.
@@ -285,48 +333,11 @@ export function renderChalkStrokesToCanvas(
   if (width <= 0 || height <= 0) return;
   ctx.clearRect(0, 0, width, height);
 
-  const minDim = Math.min(width, height);
   const allStrokes = draftStroke ? [...strokes, draftStroke] : strokes;
 
   for (const stroke of allStrokes) {
     const points = decodeStrokePoints(stroke.points);
     if (points.length === 0) continue;
-
-    const baseWidth = getBrushWidthPx(stroke.size, stroke.tool, minDim);
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    if (stroke.tool === 'eraser') {
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = '#000000';
-      ctx.fillStyle = '#000000';
-      ctx.lineWidth = baseWidth;
-      traceSmoothStrokePath(ctx, points, width, height);
-    } else if (stroke.tool === 'chalk') {
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.strokeStyle = stroke.color;
-      ctx.fillStyle = stroke.color;
-
-      // Soft chalk dust halo
-      ctx.globalAlpha = 0.22;
-      ctx.lineWidth = baseWidth * 1.4;
-      traceSmoothStrokePath(ctx, points, width, height);
-
-      // Textured chalk core
-      ctx.globalAlpha = 0.88;
-      ctx.lineWidth = baseWidth;
-      traceSmoothStrokePath(ctx, points, width, height);
-    } else {
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.globalAlpha = 0.96;
-      ctx.strokeStyle = stroke.color;
-      ctx.fillStyle = stroke.color;
-      ctx.lineWidth = baseWidth;
-      traceSmoothStrokePath(ctx, points, width, height);
-    }
-
-    ctx.restore();
+    renderSingleChalkStrokePoints(ctx, width, height, stroke, points);
   }
 }

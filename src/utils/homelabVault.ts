@@ -161,11 +161,90 @@ export async function loadHomelabCredentialsFromVault(
   }
 }
 
-export async function deleteHomelabCredentialsFromVault(widgetId: string): Promise<void> {
+export async function deleteSharedHomelabCredentialsFromVault(expectedOrigin?: string | null): Promise<void> {
+  const normalizedOrigin = extractHomelabOrigin(expectedOrigin);
+  if (normalizedOrigin) {
+    let rawShared: string | null = null;
+    if (!hasIndexedDb()) {
+      rawShared = memoryFallbackVault.get(SHARED_HOMELAB_VAULT_KEY) ?? null;
+    } else {
+      try {
+        const entry = await db.vault.get(SHARED_HOMELAB_VAULT_KEY);
+        rawShared = entry ? entry.value : null;
+      } catch {
+        rawShared = null;
+      }
+    }
+    if (!rawShared) return;
+    try {
+      const parsed = normalizeHomelabCredentials(JSON.parse(rawShared));
+      if (parsed?.boundOrigin && parsed.boundOrigin !== normalizedOrigin) {
+        return;
+      }
+    } catch {
+      // Remove corrupted entry cleanly
+    }
+  }
+
+  memoryFallbackVault.delete(SHARED_HOMELAB_VAULT_KEY);
+  if (hasIndexedDb()) {
+    await db.vault.delete(SHARED_HOMELAB_VAULT_KEY).catch(() => {});
+  }
+  notifyHomelabVaultUpdated('');
+}
+
+export async function deleteHomelabCredentialsFromVault(
+  widgetId: string,
+  options?: { clearSharedOrigin?: string | null }
+): Promise<void> {
   const key = getHomelabVaultKey(widgetId);
   memoryFallbackVault.delete(key);
   if (hasIndexedDb()) {
     await db.vault.delete(key).catch(() => {});
   }
+  if (options?.clearSharedOrigin !== undefined) {
+    await deleteSharedHomelabCredentialsFromVault(options.clearSharedOrigin);
+  }
   notifyHomelabVaultUpdated(widgetId);
+}
+
+/**
+ * Deletes the shared Home Assistant vault token if no non-deleted homelab or now_playing
+ * widget on the board still targets that origin (or no such widget remains at all).
+ */
+export async function cleanupOrphanedSharedHomelabCredentials(
+  remainingWidgets: ReadonlyArray<{ type: string; deleted_at?: string | null; config?: { haBaseUrl?: string; source?: string } }>
+): Promise<void> {
+  let rawShared: string | null = null;
+  if (!hasIndexedDb()) {
+    rawShared = memoryFallbackVault.get(SHARED_HOMELAB_VAULT_KEY) ?? null;
+  } else {
+    try {
+      const entry = await db.vault.get(SHARED_HOMELAB_VAULT_KEY);
+      rawShared = entry ? entry.value : null;
+    } catch {
+      return;
+    }
+  }
+  if (!rawShared) return;
+
+  let sharedOrigin: string | null = null;
+  try {
+    sharedOrigin = normalizeHomelabCredentials(JSON.parse(rawShared))?.boundOrigin ?? null;
+  } catch {
+    sharedOrigin = null;
+  }
+
+  const hasRemainingHaWidgetForOrigin = remainingWidgets.some((w) => {
+    if (w.deleted_at) return false;
+    if (w.type !== 'homelab' && w.type !== 'now_playing') return false;
+    if (w.type === 'now_playing' && w.config?.source === 'plex') return false;
+    const widgetOrigin = extractHomelabOrigin(w.config?.haBaseUrl);
+    if (!sharedOrigin) return Boolean(widgetOrigin);
+    return widgetOrigin === sharedOrigin;
+  });
+
+  if (!hasRemainingHaWidgetForOrigin) {
+    await deleteSharedHomelabCredentialsFromVault();
+  }
 }

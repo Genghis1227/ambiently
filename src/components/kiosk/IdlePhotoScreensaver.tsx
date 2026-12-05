@@ -26,6 +26,75 @@ import type {
 } from '../../types/dashboard';
 import type { ScreensaverWeatherLocation } from '../../utils/idleScreensaver';
 import { formatTime, useTimePrefs } from '../../utils/timePrefs';
+import { useSharedClock } from '../../utils/sharedClock';
+import { useDisplayActivity } from '../../utils/displayActivity';
+
+const ScreensaverCornerPill = React.memo<{
+  showClock: boolean;
+  isTabHidden: boolean;
+  activeWeather: WeatherData | null;
+  topAlert: WeatherAlert | null;
+  shift: { x: number; y: number };
+}>(({ showClock, isTabHidden, activeWeather, topAlert, shift }) => {
+  const { hour12 } = useTimePrefs();
+  const now = useSharedClock('minute', showClock && !isTabHidden);
+
+  return (
+    <div
+      className="absolute bottom-6 left-6 sm:bottom-8 sm:left-8 z-20 pointer-events-none transition-transform duration-1000 ease-out"
+      style={{ transform: `translate3d(${shift.x}px, ${shift.y}px, 0)` }}
+    >
+      <div className="flex flex-wrap items-center gap-4 px-5 py-3.5 rounded-2xl bg-black/45 backdrop-blur-md border border-white/15 shadow-2xl text-white">
+        {showClock && (
+          <div className="flex flex-col">
+            <span className="text-3xl sm:text-4xl font-semibold tracking-tight leading-none tabular-nums">
+              {formatTime(now, { hour12 })}
+            </span>
+            <span className="text-xs text-white/75 font-medium mt-1">
+              {now.toLocaleDateString([], {
+                weekday: 'short',
+                month: 'short',
+                day: 'numeric',
+              })}
+            </span>
+          </div>
+        )}
+
+        {showClock && activeWeather && (
+          <div className="w-px h-9 bg-white/15 hidden sm:block" aria-hidden="true" />
+        )}
+
+        {activeWeather && (
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-2">
+              {renderPillWeatherIcon(activeWeather.conditionCode, activeWeather.isDay)}
+              <span className="text-2xl sm:text-3xl font-semibold tabular-nums leading-none">
+                {activeWeather.currentTemp}°{activeWeather.unit}
+              </span>
+              <span className="text-xs text-white/80 font-medium hidden sm:inline">
+                {activeWeather.conditionText}
+              </span>
+            </div>
+            <span className="text-[11px] text-white/65 truncate max-w-[200px]">
+              {activeWeather.locationName}
+            </span>
+          </div>
+        )}
+
+        {topAlert && (
+          <div
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold ${
+              getAlertBadgeColors(topAlert.severity, false).container
+            }`}
+          >
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate max-w-[180px]">{topAlert.event}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
 
 interface IdlePhotoScreensaverProps {
   onWake: () => void;
@@ -109,8 +178,7 @@ export const IdlePhotoScreensaver: React.FC<IdlePhotoScreensaverProps> = ({
   showWeather,
   weatherLocation,
 }) => {
-  const { hour12 } = useTimePrefs();
-  const [now, setNow] = useState(() => new Date());
+  const { isTabHidden } = useDisplayActivity();
   const [shiftIndex, setShiftIndex] = useState(0);
   const [weather, setWeather] = useState<WeatherData | null>(null);
   const [alerts, setAlerts] = useState<WeatherAlert[]>([]);
@@ -157,17 +225,14 @@ export const IdlePhotoScreensaver: React.FC<IdlePhotoScreensaverProps> = ({
     };
   }, []);
 
-  // Clock + subtle pixel-shift loop to avoid display burn-in
+  // Subtle pixel-shift loop to avoid display burn-in
   useEffect(() => {
-    const clockInterval = window.setInterval(() => {
-      setNow(new Date());
-    }, 10000);
     const shiftInterval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       setShiftIndex((prev) => (prev + 1) % BURN_IN_SHIFTS.length);
     }, 60000);
 
     return () => {
-      window.clearInterval(clockInterval);
       window.clearInterval(shiftInterval);
     };
   }, []);
@@ -193,7 +258,10 @@ export const IdlePhotoScreensaver: React.FC<IdlePhotoScreensaverProps> = ({
     };
 
     loadWeather();
-    const interval = window.setInterval(loadWeather, 15 * 60 * 1000);
+    const interval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void loadWeather();
+    }, 15 * 60 * 1000);
     return () => {
       cancelled = true;
       window.clearInterval(interval);
@@ -275,59 +343,13 @@ export const IdlePhotoScreensaver: React.FC<IdlePhotoScreensaverProps> = ({
 
       {/* Floating ambient clock & weather corner pill */}
       {showFloatingPill && (
-        <div
-          className="absolute bottom-6 left-6 sm:bottom-8 sm:left-8 z-20 pointer-events-none transition-transform duration-1000 ease-out"
-          style={{ transform: `translate3d(${shift.x}px, ${shift.y}px, 0)` }}
-        >
-          <div className="flex flex-wrap items-center gap-4 px-5 py-3.5 rounded-2xl bg-black/45 backdrop-blur-md border border-white/15 shadow-2xl text-white">
-            {showClock && (
-              <div className="flex flex-col">
-                <span className="text-3xl sm:text-4xl font-semibold tracking-tight leading-none tabular-nums">
-                  {formatTime(now, { hour12 })}
-                </span>
-                <span className="text-xs text-white/75 font-medium mt-1">
-                  {now.toLocaleDateString([], {
-                    weekday: 'short',
-                    month: 'short',
-                    day: 'numeric',
-                  })}
-                </span>
-              </div>
-            )}
-
-            {showClock && activeWeather && (
-              <div className="w-px h-9 bg-white/15 hidden sm:block" aria-hidden="true" />
-            )}
-
-            {activeWeather && (
-              <div className="flex flex-col gap-1">
-                <div className="flex items-center gap-2">
-                  {renderPillWeatherIcon(activeWeather.conditionCode, activeWeather.isDay)}
-                  <span className="text-2xl sm:text-3xl font-semibold tabular-nums leading-none">
-                    {activeWeather.currentTemp}°{activeWeather.unit}
-                  </span>
-                  <span className="text-xs text-white/80 font-medium hidden sm:inline">
-                    {activeWeather.conditionText}
-                  </span>
-                </div>
-                <span className="text-[11px] text-white/65 truncate max-w-[200px]">
-                  {activeWeather.locationName}
-                </span>
-              </div>
-            )}
-
-            {topAlert && (
-              <div
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold ${
-                  getAlertBadgeColors(topAlert.severity, false).container
-                }`}
-              >
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate max-w-[180px]">{topAlert.event}</span>
-              </div>
-            )}
-          </div>
-        </div>
+        <ScreensaverCornerPill
+          showClock={showClock}
+          isTabHidden={isTabHidden}
+          activeWeather={activeWeather}
+          topAlert={topAlert}
+          shift={shift}
+        />
       )}
 
       {/* Quiet wake hint */}

@@ -193,6 +193,27 @@ export const InAppWebViewerModal: React.FC<InAppWebViewerModalProps> = ({
     return () => controller.abort();
   }, [isOpen, currentUrl, reloadNonce, loadReaderArticle]);
 
+  // Accept link navigation messages exclusively from our own Web View iframe window
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined') return;
+    const handleMessage = (event: MessageEvent) => {
+      if (event.source !== iframeRef.current?.contentWindow) return;
+      const data = event.data as { type?: unknown; url?: unknown } | null;
+      if (!data || data.type !== 'ambiently:web-proxy-navigate' || typeof data.url !== 'string') {
+        return;
+      }
+      const safeNextUrl = sanitizeExternalHttpUrl(data.url);
+      if (!safeNextUrl) return;
+      isAnchorTitlePlaceholderRef.current = true;
+      setShowQrPopover(false);
+      setCopiedLink(false);
+      setIsWebLoading(true);
+      setCurrentUrl(safeNextUrl);
+    };
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [isOpen]);
+
   if (!isOpen || !currentUrl) return null;
 
   let domain = '';
@@ -865,8 +886,12 @@ export const InAppWebViewerModal: React.FC<InAppWebViewerModalProps> = ({
                 // the board and the saved sign-in. A site loaded directly keeps its own origin.
                 sandbox={
                   canDirectFrame
-                    ? 'allow-scripts allow-same-origin allow-forms allow-popups'
-                    : 'allow-scripts allow-forms allow-popups'
+                    ? linkAccess.canOpenInBrowser
+                      ? 'allow-scripts allow-same-origin allow-forms allow-popups'
+                      : 'allow-scripts allow-same-origin allow-forms'
+                    : linkAccess.canOpenInBrowser
+                      ? 'allow-scripts allow-forms allow-popups'
+                      : 'allow-scripts allow-forms'
                 }
                 onLoad={() => {
                   try {

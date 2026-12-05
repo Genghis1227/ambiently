@@ -10,6 +10,7 @@ interface RssWidgetProps {
   displayMode?: 'ticker' | 'list';
   textSize?: 'auto' | 'sm' | 'base' | 'lg' | 'xl';
   showSnippet?: boolean;
+  isCanvasLocked?: boolean;
   onUpdateConfig?: (updates: Record<string, any>) => void;
   isLight?: boolean;
 }
@@ -40,6 +41,7 @@ export const RssWidget: React.FC<RssWidgetProps> = ({
   feedUrl = 'https://tony.trinhism.com/index.xml',
   textSize = 'auto',
   showSnippet = true,
+  isCanvasLocked = false,
   onUpdateConfig,
   isLight = false,
 }) => {
@@ -76,8 +78,9 @@ export const RssWidget: React.FC<RssWidgetProps> = ({
     if (typeof ResizeObserver !== 'undefined') {
       const ro = new ResizeObserver((entries) => {
         for (const entry of entries) {
-          const { width, height } = entry.contentRect;
-          setContainerSize({ width, height });
+          const w = Math.round(entry.contentRect.width);
+          const h = Math.round(entry.contentRect.height);
+          setContainerSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
         }
       });
       ro.observe(containerRef.current);
@@ -120,9 +123,8 @@ export const RssWidget: React.FC<RssWidgetProps> = ({
   }, [shouldPauseAnimations, loadFeed]);
 
   const handleSelectSuggestedFeed = (url: string) => {
-    if (onUpdateConfig) {
-      onUpdateConfig({ feedUrl: url });
-    }
+    if (isCanvasLocked || !onUpdateConfig) return;
+    onUpdateConfig({ feedUrl: url });
   };
 
   // Adaptive size tier based on container dimensions
@@ -214,7 +216,7 @@ export const RssWidget: React.FC<RssWidgetProps> = ({
         {articles.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-gray-500 text-xs py-8 text-center space-y-3">
             <span>{loading ? 'Fetching headlines...' : 'No articles found for this feed'}</span>
-            {!loading && (
+            {!loading && !isCanvasLocked && (
               <div className="flex flex-col items-center gap-1.5 pt-1">
                 <span className="text-[11px] text-gray-400">Try one of these recommended feeds:</span>
                 <div className="flex flex-wrap items-center justify-center gap-1.5 max-w-xs">

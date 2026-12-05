@@ -141,6 +141,23 @@ const HOMELAB_SECRET_KEYS = [
   'serviceHeaders',
 ] as const;
 
+function stripUrlUserinfo(rawUrl: unknown): unknown {
+  if (typeof rawUrl !== 'string') return rawUrl;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) {
+      parsed.username = '';
+      parsed.password = '';
+      return parsed.toString();
+    }
+  } catch {
+    // Preserve non-URL strings untouched
+  }
+  return rawUrl;
+}
+
 /**
  * Strips all Guest Wi-Fi QR credentials from a widget config object so SSID, password,
  * security protocol, and hidden-SSID flags never enter Cloud Sync or persistent widget rows.
@@ -156,8 +173,8 @@ export function stripWifiCredentialsFromConfig(config: Record<string, any>): Rec
 }
 
 /**
- * Strips all device-local Home Assistant and Home Lab API tokens from a widget config object
- * so bearer credentials never enter Cloud Sync or persistent widget rows.
+ * Strips all device-local Home Assistant and Home Lab API tokens and embedded URL credentials
+ * from a widget config object so credentials never enter Cloud Sync or persistent widget rows.
  */
 export function stripHomelabCredentialsFromConfig(config: Record<string, any>): Record<string, any> {
   const next = { ...(config || {}) };
@@ -166,14 +183,38 @@ export function stripHomelabCredentialsFromConfig(config: Record<string, any>): 
       delete next[key];
     }
   }
+  if (typeof next.haBaseUrl === 'string') {
+    next.haBaseUrl = stripUrlUserinfo(next.haBaseUrl);
+  }
   if (Array.isArray(next.services)) {
     next.services = next.services.map((svc: any) => {
       if (!svc || typeof svc !== 'object') return svc;
       const copy = { ...svc };
+      if (typeof copy.url === 'string') {
+        copy.url = stripUrlUserinfo(copy.url);
+      }
       delete copy.token;
       delete copy.headers;
       delete copy.accessToken;
       delete copy.bearerToken;
+      delete copy.username;
+      delete copy.password;
+      return copy;
+    });
+  }
+  if (Array.isArray(next.cameras)) {
+    next.cameras = next.cameras.map((cam: any) => {
+      if (!cam || typeof cam !== 'object') return cam;
+      const copy = { ...cam };
+      if (typeof copy.snapshotUrl === 'string') {
+        copy.snapshotUrl = stripUrlUserinfo(copy.snapshotUrl);
+      }
+      delete copy.token;
+      delete copy.headers;
+      delete copy.accessToken;
+      delete copy.bearerToken;
+      delete copy.username;
+      delete copy.password;
       return copy;
     });
   }

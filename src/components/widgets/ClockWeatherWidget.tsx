@@ -57,6 +57,79 @@ const renderWeatherIcon = (code: number, isDay: boolean) => {
   return <CloudSun className="w-8 h-8 text-amber-300" />;
 };
 
+const ClockReadout = React.memo<{
+  clockFace: 'digital' | 'minimal' | 'flip' | 'analog';
+  clockAlign: 'center' | 'left';
+  showSeconds: boolean;
+  timezone?: string;
+  isLight: boolean;
+  isCanvasOccluded: boolean;
+}>(({ clockFace, clockAlign, showSeconds, timezone, isLight, isCanvasOccluded }) => {
+  const { hour12 } = useTimePrefs();
+  const time = useSharedClock(showSeconds ? 'second' : '10s', !isCanvasOccluded);
+  const zt = getFormattedTimeForZone(time, timezone, hour12);
+
+  return (
+    <div className={`flex flex-col justify-center ${clockAlign === 'left' ? 'items-start text-left' : 'items-center text-center'}`}>
+      {clockFace === 'analog' ? (
+        <div className={`relative w-28 h-28 rounded-full border-2 flex items-center justify-center my-2 ${
+          isLight
+            ? 'border-slate-300 bg-slate-100/90 shadow-sm'
+            : 'border-gray-700 bg-gray-950/60 shadow-inner'
+        }`}>
+          {/* Analog Clock Hands */}
+          <div
+            className={`absolute w-1 h-8 origin-bottom rounded-full ${isLight ? 'bg-slate-900' : 'bg-white'}`}
+            style={{
+              transform: `rotate(${(zt.hour24 % 12) * 30 + zt.minuteNum * 0.5}deg)`,
+              bottom: '50%',
+            }}
+          />
+          <div
+            className={`absolute w-0.5 h-11 origin-bottom rounded-full ${isLight ? 'bg-blue-600' : 'bg-blue-400'}`}
+            style={{
+              transform: `rotate(${zt.minuteNum * 6}deg)`,
+              bottom: '50%',
+            }}
+          />
+          {showSeconds && (
+            <div
+              className="absolute w-px h-12 bg-red-500 origin-bottom"
+              style={{
+                transform: `rotate(${zt.secondNum * 6}deg)`,
+                bottom: '50%',
+              }}
+            />
+          )}
+          <div className={`w-2 h-2 rounded-full z-10 ${isLight ? 'bg-slate-900' : 'bg-white'}`} />
+        </div>
+      ) : clockFace === 'minimal' ? (
+        <div className={`flex items-baseline gap-2.5 ${clockAlign === 'left' ? 'justify-start' : 'justify-center'}`}>
+          <span className={`text-5xl md:text-6xl font-sans font-bold tracking-tighter ${isLight ? 'text-slate-900' : 'text-white'}`}>
+            {zt.hoursMinutes}
+          </span>
+          <span className={`text-xs font-semibold uppercase tracking-[0.2em] ${isLight ? 'text-blue-600' : 'text-blue-400'}`}>
+            {zt.ampm} {showSeconds ? `• ${zt.seconds}s` : ''}
+          </span>
+        </div>
+      ) : (
+        <div className={`flex items-baseline gap-2 ${clockAlign === 'left' ? 'justify-start' : 'justify-center'}`}>
+          <span className={`text-5xl md:text-6xl font-light tracking-tight font-mono ${isLight ? 'text-slate-900' : 'text-white'}`}>
+            {zt.hoursMinutes}
+          </span>
+          <div className="flex flex-col text-xs font-mono items-start text-left">
+            <span className={`font-semibold ${isLight ? 'text-blue-600' : 'text-blue-400'}`}>{zt.ampm}</span>
+            {showSeconds && <span className={isLight ? 'text-slate-500' : 'text-gray-500'}>{zt.seconds}s</span>}
+          </div>
+        </div>
+      )}
+      <span className={`text-xs md:text-sm font-medium tracking-wide mt-1 ${isLight ? 'text-slate-600' : 'text-gray-400'}`}>
+        {zt.dateStr}
+      </span>
+    </div>
+  );
+});
+
 export const ClockWeatherWidget: React.FC<ClockWeatherWidgetProps> = ({
   locationName = 'Austin, TX',
   latitude = 30.2672,
@@ -69,15 +142,20 @@ export const ClockWeatherWidget: React.FC<ClockWeatherWidgetProps> = ({
   isLight = false,
   transparentBg = false,
 }) => {
-  const { hour12 } = useTimePrefs();
   const { isCanvasOccluded, shouldPauseAnimations } = useDisplayActivity();
   const shouldPauseRef = useRef(shouldPauseAnimations);
   useEffect(() => {
     shouldPauseRef.current = shouldPauseAnimations;
   }, [shouldPauseAnimations]);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   const wasPausedRef = useRef(false);
   const lastWeatherFetchAtRef = useRef(0);
-  const time = useSharedClock(showSeconds ? 'second' : '10s', !isCanvasOccluded);
   const [weather, setWeather] = useState<WeatherData | null>(null);
   const [nwsAlerts, setNwsAlerts] = useState<WeatherAlert[]>([]);
   const alertReqIdRef = useRef(0);
@@ -91,22 +169,28 @@ export const ClockWeatherWidget: React.FC<ClockWeatherWidgetProps> = ({
   // Fetch Weather
   const loadWeather = useCallback(async () => {
     lastWeatherFetchAtRef.current = Date.now();
-    setLoading(true);
+    if (isMountedRef.current) {
+      setLoading(true);
+    }
     const reqId = ++alertReqIdRef.current;
     void fetchWeatherAlerts(latitude, longitude)
       .then((nextAlerts) => {
-        if (alertReqIdRef.current === reqId) {
+        if (isMountedRef.current && alertReqIdRef.current === reqId) {
           setNwsAlerts(nextAlerts);
         }
       })
       .catch(() => {});
     try {
       const data = await fetchWeatherData(latitude, longitude, locationName, unit);
-      setWeather(data);
+      if (isMountedRef.current) {
+        setWeather(data);
+      }
     } catch (err) {
       console.warn('Weather fetch error:', err);
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
   }, [latitude, longitude, locationName, unit]);
 
@@ -130,69 +214,19 @@ export const ClockWeatherWidget: React.FC<ClockWeatherWidgetProps> = ({
     wasPausedRef.current = shouldPauseAnimations;
   }, [shouldPauseAnimations, loadWeather]);
 
-  const zt = getFormattedTimeForZone(time, timezone, hour12);
   const stickerShadow = transparentBg && !isLight ? 'drop-shadow-[0_2px_8px_rgba(0,0,0,0.85)]' : '';
 
   return (
     <div className={`w-full h-full flex flex-col justify-between select-none ${stickerShadow}`}>
       {/* Clock Section */}
-      <div className={`flex flex-col justify-center ${clockAlign === 'left' ? 'items-start text-left' : 'items-center text-center'}`}>
-        {clockFace === 'analog' ? (
-          <div className={`relative w-28 h-28 rounded-full border-2 flex items-center justify-center my-2 ${
-            isLight
-              ? 'border-slate-300 bg-slate-100/90 shadow-sm'
-              : 'border-gray-700 bg-gray-950/60 shadow-inner'
-          }`}>
-            {/* Analog Clock Hands */}
-            <div
-              className={`absolute w-1 h-8 origin-bottom rounded-full ${isLight ? 'bg-slate-900' : 'bg-white'}`}
-              style={{
-                transform: `rotate(${(zt.hour24 % 12) * 30 + zt.minuteNum * 0.5}deg)`,
-                bottom: '50%',
-              }}
-            />
-            <div
-              className={`absolute w-0.5 h-11 origin-bottom rounded-full ${isLight ? 'bg-blue-600' : 'bg-blue-400'}`}
-              style={{
-                transform: `rotate(${zt.minuteNum * 6}deg)`,
-                bottom: '50%',
-              }}
-            />
-            {showSeconds && (
-              <div
-                className="absolute w-px h-12 bg-red-500 origin-bottom"
-                style={{
-                  transform: `rotate(${zt.secondNum * 6}deg)`,
-                  bottom: '50%',
-                }}
-              />
-            )}
-            <div className={`w-2 h-2 rounded-full z-10 ${isLight ? 'bg-slate-900' : 'bg-white'}`} />
-          </div>
-        ) : clockFace === 'minimal' ? (
-          <div className={`flex items-baseline gap-2.5 ${clockAlign === 'left' ? 'justify-start' : 'justify-center'}`}>
-            <span className={`text-5xl md:text-6xl font-sans font-bold tracking-tighter ${isLight ? 'text-slate-900' : 'text-white'}`}>
-              {zt.hoursMinutes}
-            </span>
-            <span className={`text-xs font-semibold uppercase tracking-[0.2em] ${isLight ? 'text-blue-600' : 'text-blue-400'}`}>
-              {zt.ampm} {showSeconds ? `• ${zt.seconds}s` : ''}
-            </span>
-          </div>
-        ) : (
-          <div className={`flex items-baseline gap-2 ${clockAlign === 'left' ? 'justify-start' : 'justify-center'}`}>
-            <span className={`text-5xl md:text-6xl font-light tracking-tight font-mono ${isLight ? 'text-slate-900' : 'text-white'}`}>
-              {zt.hoursMinutes}
-            </span>
-            <div className="flex flex-col text-xs font-mono items-start text-left">
-              <span className={`font-semibold ${isLight ? 'text-blue-600' : 'text-blue-400'}`}>{zt.ampm}</span>
-              {showSeconds && <span className={isLight ? 'text-slate-500' : 'text-gray-500'}>{zt.seconds}s</span>}
-            </div>
-          </div>
-        )}
-        <span className={`text-xs md:text-sm font-medium tracking-wide mt-1 ${isLight ? 'text-slate-600' : 'text-gray-400'}`}>
-          {zt.dateStr}
-        </span>
-      </div>
+      <ClockReadout
+        clockFace={clockFace}
+        clockAlign={clockAlign}
+        showSeconds={showSeconds}
+        timezone={timezone}
+        isLight={isLight}
+        isCanvasOccluded={isCanvasOccluded}
+      />
 
       {/* Divider */}
       <div className={`w-full h-px my-2 ${transparentBg ? 'bg-transparent' : isLight ? 'bg-slate-200' : 'bg-gray-800/80'}`} />
@@ -276,12 +310,14 @@ export const ClockWeatherWidget: React.FC<ClockWeatherWidgetProps> = ({
             ))}
           </div>
 
-          <WeatherAlertModal
-            isOpen={isAlertModalOpen}
-            onClose={() => setIsAlertModalOpen(false)}
-            alerts={weatherAlerts}
-            locationName={weather.locationName}
-          />
+          {isAlertModalOpen && (
+            <WeatherAlertModal
+              isOpen={isAlertModalOpen}
+              onClose={() => setIsAlertModalOpen(false)}
+              alerts={weatherAlerts}
+              locationName={weather.locationName}
+            />
+          )}
         </div>
       ) : (
         <div className={`flex items-center justify-center py-4 text-xs gap-2 ${isLight ? 'text-slate-500' : 'text-gray-500'}`}>

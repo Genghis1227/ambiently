@@ -122,6 +122,8 @@ export default defineConfig({
           'assets/ChangelogModal-*.js',
           'assets/{WidgetSettingsModal,SettingsModal,AddWidgetModal,PhotoSourcesModal,MediaSearchModal,CalendarUrlGuideModal}-*.js',
           'assets/Phase*WidgetSettingsPanel*-*.js',
+          'assets/NowPlayingSettingsPanel-*.js',
+          '{favicon,apple-touch-icon,logo,pwa-192x192,pwa-512x512,icon-maskable-192,icon-maskable-512}.png',
           'config.js',
         ],
         // Never intercept /api/*, /functions/*, or runtime /config.js requests

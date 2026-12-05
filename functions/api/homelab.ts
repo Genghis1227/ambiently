@@ -44,7 +44,81 @@ const PROBE_TIMEOUT_MS = 4500;
 const PROBE_MAX_BYTES = 64 * 1024;
 const MAX_CAMERA_SNAPSHOT_BYTES = 1536 * 1024; // 1.5 MB cap per camera snapshot
 const MAX_MEDIA_ARTWORK_BYTES = 1024 * 1024; // 1 MB cap per media player artwork
-const SAFE_RASTER_IMAGE_MIME_RE = /^image\/(jpeg|jpg|png|webp|gif)\b/i;
+const SAFE_RASTER_IMAGE_MIME_RE = /^image\/(jpeg|jpg|png|webp|gif)$/i;
+
+function hasMatchingRasterMagicBytes(cleanType: string, bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 4) return false;
+  if (cleanType === 'image/jpeg' || cleanType === 'image/jpg') {
+    return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  }
+  if (cleanType === 'image/png') {
+    return bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  }
+  if (cleanType === 'image/gif') {
+    return bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38;
+  }
+  if (cleanType === 'image/webp') {
+    return (
+      bytes.byteLength >= 12 &&
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
+    );
+  }
+  return false;
+}
+
+async function readBoundedRequestBodyText(request: Request, maxBytes: number): Promise<{ text: string; tooLarge: boolean }> {
+  const lenHeader = Number(request.headers.get('Content-Length'));
+  if (Number.isFinite(lenHeader) && lenHeader > maxBytes) {
+    return { text: '', tooLarge: true };
+  }
+  if (!request.body || typeof request.body.getReader !== 'function') {
+    const fallbackText = await request.text();
+    const byteLen = new TextEncoder().encode(fallbackText).byteLength;
+    return byteLen > maxBytes
+      ? { text: '', tooLarge: true }
+      : { text: fallbackText, tooLarge: false };
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore
+        }
+        return { text: '', tooLarge: true };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { text: new TextDecoder().decode(merged), tooLarge: false };
+}
 
 function isLanPrivateFeedsEnabled(): boolean {
   return (
@@ -89,7 +163,11 @@ function normalizeSafeRasterDataUrl(contentType: string | undefined, bytes: Uint
   if (!SAFE_RASTER_IMAGE_MIME_RE.test(cleanType)) {
     return null;
   }
-  return `data:${cleanType};base64,${encodeBytesToBase64(bytes)}`;
+  if (!hasMatchingRasterMagicBytes(cleanType, bytes)) {
+    return null;
+  }
+  const normalizedMime = cleanType === 'image/jpg' ? 'image/jpeg' : cleanType;
+  return `data:${normalizedMime};base64,${encodeBytesToBase64(bytes)}`;
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -285,30 +363,49 @@ async function handleHaMediaPlayer(
     const positionNum = Number(attrs.media_position);
 
     let artworkDataUrl: string | undefined;
+    let artworkUnchanged = false;
     const rawPicture = typeof attrs.entity_picture === 'string' ? attrs.entity_picture.trim() : '';
+    let safePictureUrl: string | null = null;
     if (
       rawPicture.startsWith('/') &&
       !rawPicture.startsWith('//') &&
-      !/(^|\/)\.\.($|\/|\?)/.test(rawPicture)
+      !rawPicture.includes('\\') &&
+      !/(^|\/)\.\.($|\/|\?|#)/i.test(rawPicture) &&
+      !/%2e/i.test(rawPicture)
     ) {
       try {
-        const artRes = await fetchExternal(`${baseUrl}${rawPicture}`, {
-          maxBytes: MAX_MEDIA_ARTWORK_BYTES,
-          timeoutMs: PROBE_TIMEOUT_MS,
-          allowPrivateNetwork: true,
-          maxRedirects: 0,
-          responseType: 'bytes',
-          headers: {
-            Accept: 'image/jpeg,image/png,image/webp,image/gif',
-            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-            'User-Agent': 'AmbientlyNowPlayingHA/1.0',
-          },
-        });
-        if (artRes.ok) {
-          artworkDataUrl = normalizeSafeRasterDataUrl(artRes.contentType, artRes.bytes) || undefined;
+        const resolved = new URL(rawPicture, baseUrl);
+        if (resolved.origin.toLowerCase() === baseUrl && !resolved.username && !resolved.password) {
+          safePictureUrl = resolved.toString();
         }
       } catch {
-        // Artwork fetch failures never fail track metadata display
+        safePictureUrl = null;
+      }
+    }
+
+    if (safePictureUrl) {
+      if (body.lastArtworkKey && body.lastArtworkKey === rawPicture) {
+        artworkUnchanged = true;
+      } else {
+        try {
+          const artRes = await fetchExternal(safePictureUrl, {
+            maxBytes: MAX_MEDIA_ARTWORK_BYTES,
+            timeoutMs: PROBE_TIMEOUT_MS,
+            allowPrivateNetwork: true,
+            maxRedirects: 0,
+            responseType: 'bytes',
+            headers: {
+              Accept: 'image/jpeg,image/png,image/webp,image/gif',
+              ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+              'User-Agent': 'AmbientlyNowPlayingHA/1.0',
+            },
+          });
+          if (artRes.ok) {
+            artworkDataUrl = normalizeSafeRasterDataUrl(artRes.contentType, artRes.bytes) || undefined;
+          }
+        } catch {
+          // Artwork fetch failures never fail track metadata display
+        }
       }
     }
 
@@ -332,6 +429,8 @@ async function handleHaMediaPlayer(
           ? attrs.volume_level
           : undefined,
       isMuted: typeof attrs.is_volume_muted === 'boolean' ? attrs.is_volume_muted : undefined,
+      ...(safePictureUrl ? { artworkKey: rawPicture } : {}),
+      ...(artworkUnchanged ? { artworkUnchanged: true } : {}),
       ...(artworkDataUrl ? { artworkDataUrl } : {}),
     };
     return jsonResponse(payload);
@@ -369,13 +468,13 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
 
   let bodyText: string;
   try {
-    bodyText = await context.request.text();
+    const readRes = await readBoundedRequestBodyText(context.request, MAX_REQUEST_BODY_BYTES);
+    if (readRes.tooLarge) {
+      return jsonResponse({ error: 'Request payload is too large.' }, 413);
+    }
+    bodyText = readRes.text;
   } catch {
     return jsonResponse({ error: 'Unable to read request body.' }, 400);
-  }
-
-  if (bodyText.length > MAX_REQUEST_BODY_BYTES) {
-    return jsonResponse({ error: 'Request payload is too large.' }, 413);
   }
 
   let parsedBody: HomelabApiPostPayload;
@@ -414,240 +513,240 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     .filter((c) => c.enabled)
     .slice(0, MAX_HOMELAB_CAMERAS);
 
-  const serviceResults = await Promise.all(
-    services.map(async (service): Promise<HomelabServiceStatus> => {
-      const startMs = Date.now();
-      try {
-        const res = await fetchExternal(service.url, {
-          maxBytes: PROBE_MAX_BYTES,
-          timeoutMs: PROBE_TIMEOUT_MS,
-          allowPrivateNetwork: true,
-          maxRedirects: 3,
-          headers: {
-            Accept: 'application/json, text/html;q=0.8, */*;q=0.5',
-            'User-Agent': 'AmbientlyHomeLabMonitor/1.0',
-          },
-        });
-        const latencyMs = Math.max(1, Date.now() - startMs);
-        const classified = classifyServiceProbeResult({
-          ok: res.ok,
-          status: res.status,
-          latencyMs,
-          bodySnippet: res.text.slice(0, 512),
-        });
-        return {
-          id: service.id,
-          name: service.name,
-          preset: service.preset,
-          state: classified.state,
-          statusCode: res.status,
-          latencyMs,
-          detail: classified.detail,
-        };
-      } catch (err) {
-        const blockedByLanGate = isLanGatedRejection(service.url, err, lanAllowed);
-        return {
-          id: service.id,
-          name: service.name,
-          preset: service.preset,
-          state: 'DOWN',
-          statusCode: null,
-          latencyMs: null,
-          blockedByLanGate,
-          detail: blockedByLanGate
-            ? 'Requires AMBIENTLY_ALLOW_PRIVATE_FEEDS=true on self-hosted Docker/Pi'
-            : (err as Error)?.message || 'Connection failed',
-        };
-      }
-    })
-  );
-
-  const entityResults = await Promise.all(
-    haEntities.map(async (target): Promise<HomeAssistantEntityReading> => {
-      if (!isValidHomeAssistantEntityId(target.entityId)) {
-        return {
-          id: target.id,
-          entityId: target.entityId,
-          label: target.label || target.entityId,
-          state: 'error',
-          formattedValue: 'Invalid ID',
-          tone: 'alert',
-          iconHint: target.iconHint,
-          error: 'Invalid Home Assistant entity_id',
-        };
-      }
-
-      const entityUrl = `${haBaseUrl}/api/states/${encodeURIComponent(target.entityId)}`;
-      try {
-        const res = await fetchExternal(entityUrl, {
-          maxBytes: PROBE_MAX_BYTES,
-          timeoutMs: PROBE_TIMEOUT_MS,
-          allowPrivateNetwork: true,
-          // Never follow redirects when sending an Authorization bearer token
-          maxRedirects: 0,
-          headers: {
-            Accept: 'application/json',
-            ...(haToken ? { Authorization: `Bearer ${haToken}` } : {}),
-            'User-Agent': 'AmbientlyHomeAssistantGlance/1.0',
-          },
-        });
-
-        if (res.status === 401 || res.status === 403) {
+  const [serviceResults, entityResults, cameraResults] = await Promise.all([
+    Promise.all(
+      services.map(async (service): Promise<HomelabServiceStatus> => {
+        const startMs = Date.now();
+        try {
+          const res = await fetchExternal(service.url, {
+            maxBytes: PROBE_MAX_BYTES,
+            timeoutMs: PROBE_TIMEOUT_MS,
+            allowPrivateNetwork: true,
+            maxRedirects: 3,
+            headers: {
+              Accept: 'application/json, text/html;q=0.8, */*;q=0.5',
+              'User-Agent': 'AmbientlyHomeLabMonitor/1.0',
+            },
+          });
+          const latencyMs = Math.max(1, Date.now() - startMs);
+          const classified = classifyServiceProbeResult({
+            ok: res.ok,
+            status: res.status,
+            latencyMs,
+            bodySnippet: res.text.slice(0, 512),
+          });
+          return {
+            id: service.id,
+            name: service.name,
+            preset: service.preset,
+            state: classified.state,
+            statusCode: res.status,
+            latencyMs,
+            detail: classified.detail,
+          };
+        } catch (err) {
+          const blockedByLanGate = isLanGatedRejection(service.url, err, lanAllowed);
+          return {
+            id: service.id,
+            name: service.name,
+            preset: service.preset,
+            state: 'DOWN',
+            statusCode: null,
+            latencyMs: null,
+            blockedByLanGate,
+            detail: blockedByLanGate
+              ? 'Requires AMBIENTLY_ALLOW_PRIVATE_FEEDS=true on self-hosted Docker/Pi'
+              : (err as Error)?.message || 'Connection failed',
+          };
+        }
+      })
+    ),
+    Promise.all(
+      haEntities.map(async (target): Promise<HomeAssistantEntityReading> => {
+        if (!isValidHomeAssistantEntityId(target.entityId)) {
           return {
             id: target.id,
             entityId: target.entityId,
             label: target.label || target.entityId,
             state: 'error',
-            formattedValue: 'Auth Error',
+            formattedValue: 'Invalid ID',
             tone: 'alert',
             iconHint: target.iconHint,
-            error: 'Unauthorized (check HA token)',
+            error: 'Invalid Home Assistant entity_id',
           };
         }
 
-        if (res.status === 404) {
+        const entityUrl = `${haBaseUrl}/api/states/${encodeURIComponent(target.entityId)}`;
+        try {
+          const res = await fetchExternal(entityUrl, {
+            maxBytes: PROBE_MAX_BYTES,
+            timeoutMs: PROBE_TIMEOUT_MS,
+            allowPrivateNetwork: true,
+            // Never follow redirects when sending an Authorization bearer token
+            maxRedirects: 0,
+            headers: {
+              Accept: 'application/json',
+              ...(haToken ? { Authorization: `Bearer ${haToken}` } : {}),
+              'User-Agent': 'AmbientlyHomeAssistantGlance/1.0',
+            },
+          });
+
+          if (res.status === 401 || res.status === 403) {
+            return {
+              id: target.id,
+              entityId: target.entityId,
+              label: target.label || target.entityId,
+              state: 'error',
+              formattedValue: 'Auth Error',
+              tone: 'alert',
+              iconHint: target.iconHint,
+              error: 'Unauthorized (check HA token)',
+            };
+          }
+
+          if (res.status === 404) {
+            return {
+              id: target.id,
+              entityId: target.entityId,
+              label: target.label || target.entityId,
+              state: 'error',
+              formattedValue: 'Not Found',
+              tone: 'warn',
+              iconHint: target.iconHint,
+              error: `Entity ${target.entityId} not found`,
+            };
+          }
+
+          if (!res.ok) {
+            return {
+              id: target.id,
+              entityId: target.entityId,
+              label: target.label || target.entityId,
+              state: 'error',
+              formattedValue: `HTTP ${res.status}`,
+              tone: 'alert',
+              iconHint: target.iconHint,
+              error: `Home Assistant returned HTTP ${res.status}`,
+            };
+          }
+
+          const parsed = JSON.parse(res.text) as {
+            state?: unknown;
+            attributes?: Record<string, unknown>;
+            last_updated?: unknown;
+          };
+          return formatHomeAssistantEntityReading(target, parsed);
+        } catch (err) {
+          const blockedByLanGate = isLanGatedRejection(entityUrl, err, lanAllowed);
           return {
             id: target.id,
             entityId: target.entityId,
             label: target.label || target.entityId,
             state: 'error',
-            formattedValue: 'Not Found',
-            tone: 'warn',
+            formattedValue: blockedByLanGate ? 'LAN Locked' : 'Offline',
+            tone: 'neutral',
             iconHint: target.iconHint,
-            error: `Entity ${target.entityId} not found`,
+            blockedByLanGate,
+            error: blockedByLanGate
+              ? 'Requires AMBIENTLY_ALLOW_PRIVATE_FEEDS=true on self-hosted Docker/Pi'
+              : (err as Error)?.message || 'Home Assistant unreachable',
           };
         }
-
-        if (!res.ok) {
-          return {
-            id: target.id,
-            entityId: target.entityId,
-            label: target.label || target.entityId,
-            state: 'error',
-            formattedValue: `HTTP ${res.status}`,
-            tone: 'alert',
-            iconHint: target.iconHint,
-            error: `Home Assistant returned HTTP ${res.status}`,
-          };
-        }
-
-        const parsed = JSON.parse(res.text) as {
-          state?: unknown;
-          attributes?: Record<string, unknown>;
-          last_updated?: unknown;
-        };
-        return formatHomeAssistantEntityReading(target, parsed);
-      } catch (err) {
-        const blockedByLanGate = isLanGatedRejection(entityUrl, err, lanAllowed);
-        return {
-          id: target.id,
-          entityId: target.entityId,
-          label: target.label || target.entityId,
-          state: 'error',
-          formattedValue: blockedByLanGate ? 'LAN Locked' : 'Offline',
-          tone: 'neutral',
-          iconHint: target.iconHint,
-          blockedByLanGate,
-          error: blockedByLanGate
-            ? 'Requires AMBIENTLY_ALLOW_PRIVATE_FEEDS=true on self-hosted Docker/Pi'
-            : (err as Error)?.message || 'Home Assistant unreachable',
-        };
-      }
-    })
-  );
-
-  const cameraResults = await Promise.all(
-    cameras.map(async (cam): Promise<HomelabCameraSnapshot> => {
-      if (!lanAllowed) {
-        return {
-          id: cam.id,
-          name: cam.name,
-          state: 'ERROR',
-          blockedByLanGate: true,
-          error:
-            'Camera snapshots require AMBIENTLY_ALLOW_PRIVATE_FEEDS=true on self-hosted Docker/Pi',
-        };
-      }
-
-      let targetUrl = '';
-      const headers: Record<string, string> = {
-        Accept: 'image/jpeg,image/png,image/webp,image/gif',
-        'User-Agent': 'AmbientlyHomeAssistantCamera/1.0',
-      };
-      let maxRedirects = 2;
-
-      if (cam.sourceType === 'ha_entity') {
-        if (!haBaseUrl || !cam.entityId || !isValidHomeAssistantCameraEntityId(cam.entityId)) {
+      })
+    ),
+    Promise.all(
+      cameras.map(async (cam): Promise<HomelabCameraSnapshot> => {
+        if (!lanAllowed) {
           return {
             id: cam.id,
             name: cam.name,
             state: 'ERROR',
-            error: 'Valid Home Assistant URL and camera.* entity ID required',
-          };
-        }
-        targetUrl = `${haBaseUrl}/api/camera_proxy/${encodeURIComponent(cam.entityId)}`;
-        if (haToken) {
-          headers.Authorization = `Bearer ${haToken}`;
-        }
-        maxRedirects = 0;
-      } else {
-        targetUrl = (cam.snapshotUrl || '').trim();
-        if (!/^https?:\/\//i.test(targetUrl)) {
-          return {
-            id: cam.id,
-            name: cam.name,
-            state: 'ERROR',
-            error: 'Invalid snapshot URL',
-          };
-        }
-      }
-
-      try {
-        const res = await fetchExternal(targetUrl, {
-          maxBytes: MAX_CAMERA_SNAPSHOT_BYTES,
-          timeoutMs: PROBE_TIMEOUT_MS,
-          allowPrivateNetwork: true,
-          maxRedirects,
-          responseType: 'bytes',
-          headers,
-        });
-
-        if (!res.ok) {
-          return {
-            id: cam.id,
-            name: cam.name,
-            state: 'ERROR',
-            error: `HTTP ${res.status}`,
+            blockedByLanGate: true,
+            error:
+              'Camera snapshots require AMBIENTLY_ALLOW_PRIVATE_FEEDS=true on self-hosted Docker/Pi',
           };
         }
 
-        const dataUrl = normalizeSafeRasterDataUrl(res.contentType, res.bytes);
-        if (!dataUrl) {
-          return {
-            id: cam.id,
-            name: cam.name,
-            state: 'ERROR',
-            error: 'Snapshot response was not a supported raster image (JPEG/PNG/WebP/GIF)',
-          };
-        }
-
-        return {
-          id: cam.id,
-          name: cam.name,
-          state: 'OK',
-          imageDataUrl: dataUrl,
-          fetchedAt: new Date().toISOString(),
+        let targetUrl = '';
+        const headers: Record<string, string> = {
+          Accept: 'image/jpeg,image/png,image/webp,image/gif',
+          'User-Agent': 'AmbientlyHomeAssistantCamera/1.0',
         };
-      } catch (err) {
-        return {
-          id: cam.id,
-          name: cam.name,
-          state: 'ERROR',
-          error: (err as Error)?.message || 'Camera snapshot failed',
-        };
-      }
-    })
-  );
+        let maxRedirects = 2;
+
+        if (cam.sourceType === 'ha_entity') {
+          if (!haBaseUrl || !cam.entityId || !isValidHomeAssistantCameraEntityId(cam.entityId)) {
+            return {
+              id: cam.id,
+              name: cam.name,
+              state: 'ERROR',
+              error: 'Valid Home Assistant URL and camera.* entity ID required',
+            };
+          }
+          targetUrl = `${haBaseUrl}/api/camera_proxy/${encodeURIComponent(cam.entityId)}`;
+          if (haToken) {
+            headers.Authorization = `Bearer ${haToken}`;
+          }
+          maxRedirects = 0;
+        } else {
+          targetUrl = (cam.snapshotUrl || '').trim();
+          if (!/^https?:\/\//i.test(targetUrl)) {
+            return {
+              id: cam.id,
+              name: cam.name,
+              state: 'ERROR',
+              error: 'Invalid snapshot URL',
+            };
+          }
+        }
+
+        try {
+          const res = await fetchExternal(targetUrl, {
+            maxBytes: MAX_CAMERA_SNAPSHOT_BYTES,
+            timeoutMs: PROBE_TIMEOUT_MS,
+            allowPrivateNetwork: true,
+            maxRedirects,
+            responseType: 'bytes',
+            headers,
+          });
+
+          if (!res.ok) {
+            return {
+              id: cam.id,
+              name: cam.name,
+              state: 'ERROR',
+              error: `HTTP ${res.status}`,
+            };
+          }
+
+          const dataUrl = normalizeSafeRasterDataUrl(res.contentType, res.bytes);
+          if (!dataUrl) {
+            return {
+              id: cam.id,
+              name: cam.name,
+              state: 'ERROR',
+              error: 'Snapshot response was not a supported raster image (JPEG/PNG/WebP/GIF)',
+            };
+          }
+
+          return {
+            id: cam.id,
+            name: cam.name,
+            state: 'OK',
+            imageDataUrl: dataUrl,
+            fetchedAt: new Date().toISOString(),
+          };
+        } catch (err) {
+          return {
+            id: cam.id,
+            name: cam.name,
+            state: 'ERROR',
+            error: (err as Error)?.message || 'Camera snapshot failed',
+          };
+        }
+      })
+    ),
+  ]);
 
   const responsePayload: HomelabApiCheckResponse = {
     lanAllowed,

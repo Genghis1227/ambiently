@@ -29,7 +29,7 @@ import { usePlexServerTokens } from '../../hooks/usePlexServerTokens';
 import { useDisplayActivity } from '../../utils/displayActivity';
 import { useSharedClock } from '../../utils/sharedClock';
 import { useDashboardStore } from '../../store/dashboardStore';
-import { isSettingsPinRequired } from '../../utils/pinValidation';
+import { hasActiveParentPin } from '../../utils/pinValidation';
 
 interface NowPlayingWidgetProps {
   widgetId: string;
@@ -56,6 +56,49 @@ function formatDurationClock(totalSec?: number): string {
   return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
+interface NowPlayingProgressBarProps {
+  status: NowPlayingTrackState['status'];
+  positionSec: number;
+  durationSec: number;
+  positionSampledAtMs?: number;
+  isPaused: boolean;
+  isLight: boolean;
+}
+
+const NowPlayingProgressBar: React.FC<NowPlayingProgressBarProps> = React.memo(
+  ({ status, positionSec, durationSec, positionSampledAtMs, isPaused, isLight }) => {
+    const clockNow = useSharedClock('second', Boolean(status === 'playing' && !isPaused));
+    const livePositionSec = (() => {
+      if (status !== 'playing' || !positionSampledAtMs) {
+        return positionSec;
+      }
+      const elapsed = Math.max(0, (clockNow.getTime() - positionSampledAtMs) / 1000);
+      return Math.min(durationSec, positionSec + elapsed);
+    })();
+    const progressPct =
+      durationSec > 0 ? Math.min(100, Math.max(0, (livePositionSec / durationSec) * 100)) : 0;
+
+    return (
+      <div className="pt-1 space-y-1">
+        <div
+          className={`w-full h-1.5 rounded-full overflow-hidden ${
+            isLight ? 'bg-slate-200' : 'bg-white/10'
+          }`}
+        >
+          <div
+            className="h-full bg-emerald-400 transition-[width] duration-300"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+        <div className="flex items-center justify-between text-[10px] font-mono opacity-70">
+          <span>{formatDurationClock(livePositionSec)}</span>
+          <span>{formatDurationClock(durationSec)}</span>
+        </div>
+      </div>
+    );
+  }
+);
+
 export const NowPlayingWidget: React.FC<NowPlayingWidgetProps> = ({
   widgetId,
   title,
@@ -67,7 +110,7 @@ export const NowPlayingWidget: React.FC<NowPlayingWidgetProps> = ({
 }) => {
   const { shouldPauseAnimations, isCanvasOccluded } = useDisplayActivity();
   const isPaused = shouldPauseAnimations || isCanvasOccluded;
-  const isPinLockActive = useDashboardStore((s) => isSettingsPinRequired(s.settings));
+  const isPinLockActive = useDashboardStore((s) => hasActiveParentPin(s.settings));
   const plexTokenState = usePlexServerTokens();
 
   const source = config?.source === 'plex' ? 'plex' : 'home_assistant';
@@ -152,40 +195,77 @@ export const NowPlayingWidget: React.FC<NowPlayingWidgetProps> = ({
       ? Boolean(plexTokenState.ready)
       : Boolean(haBaseUrl && haEntityId.startsWith('media_player.'));
 
-  const refreshTrack = (signal?: AbortSignal) => {
+  const inFlightControllerRef = useRef<AbortController | null>(null);
+  const lastArtworkRef = useRef<{ key?: string; url?: string }>({});
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      inFlightControllerRef.current?.abort();
+      inFlightControllerRef.current = null;
+    };
+  }, []);
+
+  const refreshTrack = () => {
     if (!isConfigured || !vaultReady) return;
+    inFlightControllerRef.current?.abort();
+    const controller = new AbortController();
+    inFlightControllerRef.current = controller;
+
     const promise =
       source === 'plex'
         ? fetchPlexNowPlaying({
             serverClientId: plexServerClientId,
             serverName: plexServerName,
             playerFilter: plexPlayerFilter,
-            signal,
+            signal: controller.signal,
           })
         : fetchHaNowPlaying({
             baseUrl: haBaseUrl,
             accessToken: haToken || undefined,
             entityId: haEntityId,
             allowControls,
-            signal,
+            lastArtworkKey: lastArtworkRef.current.key,
+            previousArtworkUrl: lastArtworkRef.current.url,
+            signal: controller.signal,
           });
 
     void promise
       .then((nextState) => {
-        if (signal?.aborted) return;
+        if (!isMountedRef.current || controller.signal.aborted) return;
+        lastArtworkRef.current = {
+          key: nextState.artworkKey,
+          url: nextState.artworkUrl,
+        };
         setTrack(nextState);
         setIsRefreshing(false);
       })
       .catch(() => {
-        if (signal?.aborted) return;
+        if (!isMountedRef.current || controller.signal.aborted) return;
         setIsRefreshing(false);
+      })
+      .finally(() => {
+        if (inFlightControllerRef.current === controller) {
+          inFlightControllerRef.current = null;
+        }
       });
   };
 
   useEffect(() => {
-    if (!isConfigured || !vaultReady || isPaused) return;
-    const controller = new AbortController();
+    lastArtworkRef.current = {};
+    if (!isConfigured || !vaultReady || isPaused) {
+      inFlightControllerRef.current?.abort();
+      inFlightControllerRef.current = null;
+      return;
+    }
+
     const poll = () => {
+      if (inFlightControllerRef.current) return;
+      const controller = new AbortController();
+      inFlightControllerRef.current = controller;
+
       const promise =
         source === 'plex'
           ? fetchPlexNowPlaying({
@@ -199,18 +279,29 @@ export const NowPlayingWidget: React.FC<NowPlayingWidgetProps> = ({
               accessToken: haToken || undefined,
               entityId: haEntityId,
               allowControls,
+              lastArtworkKey: lastArtworkRef.current.key,
+              previousArtworkUrl: lastArtworkRef.current.url,
               signal: controller.signal,
             });
 
       void promise
         .then((nextState) => {
-          if (controller.signal.aborted) return;
+          if (!isMountedRef.current || controller.signal.aborted) return;
+          lastArtworkRef.current = {
+            key: nextState.artworkKey,
+            url: nextState.artworkUrl,
+          };
           setTrack(nextState);
           setIsRefreshing(false);
         })
         .catch(() => {
-          if (controller.signal.aborted) return;
+          if (!isMountedRef.current || controller.signal.aborted) return;
           setIsRefreshing(false);
+        })
+        .finally(() => {
+          if (inFlightControllerRef.current === controller) {
+            inFlightControllerRef.current = null;
+          }
         });
     };
 
@@ -221,7 +312,8 @@ export const NowPlayingWidget: React.FC<NowPlayingWidgetProps> = ({
         ? window.setInterval(poll, refreshSec * 1000)
         : null;
     return () => {
-      controller.abort();
+      inFlightControllerRef.current?.abort();
+      inFlightControllerRef.current = null;
       if (timer !== null && typeof window !== 'undefined') {
         window.clearInterval(timer);
       }
@@ -240,21 +332,6 @@ export const NowPlayingWidget: React.FC<NowPlayingWidgetProps> = ({
     haEntityId,
     allowControls,
   ]);
-
-  const clockNow = useSharedClock(
-    'second',
-    Boolean(track && track.status === 'playing' && showProgress && !isPaused)
-  );
-
-  const livePositionSec = (() => {
-    if (!track || typeof track.positionSec !== 'number') return undefined;
-    if (track.status !== 'playing' || !track.positionSampledAtMs) {
-      return track.positionSec;
-    }
-    const elapsed = Math.max(0, (clockNow.getTime() - track.positionSampledAtMs) / 1000);
-    const total = track.positionSec + elapsed;
-    return track.durationSec ? Math.min(track.durationSec, total) : total;
-  })();
 
   const executeTransport = (action: string, serviceData?: { is_volume_muted?: boolean }) => {
     if (source !== 'home_assistant' || !haBaseUrl || !haToken || !haEntityId) return;
@@ -309,13 +386,6 @@ export const NowPlayingWidget: React.FC<NowPlayingWidgetProps> = ({
     : transparentBg
       ? 'bg-white/8 border border-white/12'
       : 'bg-gray-950/60 border border-gray-800/80';
-
-  const progressPct =
-    typeof livePositionSec === 'number' &&
-    typeof track?.durationSec === 'number' &&
-    track.durationSec > 0
-      ? Math.min(100, Math.max(0, (livePositionSec / track.durationSec) * 100))
-      : 0;
 
   return (
     <div
@@ -439,6 +509,7 @@ export const NowPlayingWidget: React.FC<NowPlayingWidgetProps> = ({
                 <img
                   src={track.artworkUrl}
                   alt={track.title}
+                  decoding="async"
                   className="w-full h-full object-cover"
                 />
               ) : track?.mediaKind === 'video' ? (
@@ -491,24 +562,19 @@ export const NowPlayingWidget: React.FC<NowPlayingWidgetProps> = ({
                 </div>
               )}
 
-              {showProgress && typeof track?.durationSec === 'number' && track.durationSec > 0 && (
-                <div className="pt-1 space-y-1">
-                  <div
-                    className={`w-full h-1.5 rounded-full overflow-hidden ${
-                      isLight ? 'bg-slate-200' : 'bg-white/10'
-                    }`}
-                  >
-                    <div
-                      className="h-full bg-emerald-400 transition-[width] duration-300"
-                      style={{ width: `${progressPct}%` }}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between text-[10px] font-mono opacity-70">
-                    <span>{formatDurationClock(livePositionSec)}</span>
-                    <span>{formatDurationClock(track.durationSec)}</span>
-                  </div>
-                </div>
-              )}
+              {showProgress &&
+                typeof track?.positionSec === 'number' &&
+                typeof track?.durationSec === 'number' &&
+                track.durationSec > 0 && (
+                  <NowPlayingProgressBar
+                    status={track.status}
+                    positionSec={track.positionSec}
+                    durationSec={track.durationSec}
+                    positionSampledAtMs={track.positionSampledAtMs}
+                    isPaused={isPaused}
+                    isLight={isLight}
+                  />
+                )}
             </div>
           </div>
 

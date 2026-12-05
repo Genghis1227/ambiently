@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import {
   Image as ImageIcon,
   Sparkles,
@@ -7,7 +7,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import type { ImageWidgetConfig } from '../../types/dashboard';
-import { MediaSearchModal, type MediaSelectionMeta } from './MediaSearchModal';
+import type { MediaSelectionMeta } from './MediaSearchModal';
 import {
   resolveOptimizedImageMedia,
   resolveOrWarmCachedMedia,
@@ -16,9 +16,14 @@ import { useVaultMediaUrl } from '../../utils/localMediaVault';
 import { useDisplayActivity } from '../../utils/displayActivity';
 import { sanitizeExternalHttpUrl } from '../../utils/urlSecurity';
 
+const MediaSearchModal = React.lazy(() =>
+  import('./MediaSearchModal').then((m) => ({ default: m.MediaSearchModal }))
+);
+
 interface ImageWidgetProps {
   id: string;
   config: ImageWidgetConfig;
+  isCanvasLocked?: boolean;
   onUpdateConfig?: (config: Partial<ImageWidgetConfig>) => void;
 }
 
@@ -36,6 +41,7 @@ interface CachedVideoEntry {
 
 const ImageWidgetInner: React.FC<ImageWidgetProps> = ({
   config,
+  isCanvasLocked = false,
   onUpdateConfig,
 }) => {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -123,6 +129,7 @@ const ImageWidgetInner: React.FC<ImageWidgetProps> = ({
     selectedTitle?: string,
     meta?: MediaSelectionMeta
   ) => {
+    if (isCanvasLocked) return;
     const nextKey = `${selectedUrl}|${meta?.mp4Url || ''}|${meta?.mediaSource || ''}`;
     setErrorState({
       key: nextKey,
@@ -161,7 +168,9 @@ const ImageWidgetInner: React.FC<ImageWidgetProps> = ({
           Add an animated GIF from GIPHY, a transparent sticker, or any picture.
         </p>
 
-        {isCustomUrlOpen ? (
+        {isCanvasLocked ? (
+          <p className="text-[10px] text-amber-400/90 font-medium">Canvas editing is locked</p>
+        ) : isCustomUrlOpen ? (
           <form onSubmit={handleUrlSubmit} className="w-full max-w-xs space-y-2">
             <input
               type="url"
@@ -210,12 +219,16 @@ const ImageWidgetInner: React.FC<ImageWidgetProps> = ({
           </div>
         )}
 
-        <MediaSearchModal
-          isOpen={isSearchOpen}
-          onClose={() => setIsSearchOpen(false)}
-          onSelect={handleSelectMedia}
-          initialUrl={rawUrl}
-        />
+        {isSearchOpen && !isCanvasLocked && (
+          <Suspense fallback={null}>
+            <MediaSearchModal
+              isOpen={isSearchOpen}
+              onClose={() => setIsSearchOpen(false)}
+              onSelect={handleSelectMedia}
+              initialUrl={rawUrl}
+            />
+          </Suspense>
+        )}
       </div>
     );
   }
@@ -229,20 +242,26 @@ const ImageWidgetInner: React.FC<ImageWidgetProps> = ({
         <p className="text-[10px] text-gray-400 mb-3 max-w-[220px]">
           Local uploads stay on the device where they were added — click to choose a new image or GIF.
         </p>
-        <button
-          type="button"
-          onClick={() => setIsSearchOpen(true)}
-          className="px-3 py-1.5 rounded-xl bg-gray-800 hover:bg-gray-700 text-xs text-blue-300 font-semibold transition-colors cursor-pointer"
-        >
-          Choose Image / GIF
-        </button>
+        {!isCanvasLocked && (
+          <button
+            type="button"
+            onClick={() => setIsSearchOpen(true)}
+            className="px-3 py-1.5 rounded-xl bg-gray-800 hover:bg-gray-700 text-xs text-blue-300 font-semibold transition-colors cursor-pointer"
+          >
+            Choose Image / GIF
+          </button>
+        )}
 
-        <MediaSearchModal
-          isOpen={isSearchOpen}
-          onClose={() => setIsSearchOpen(false)}
-          onSelect={handleSelectMedia}
-          initialUrl=""
-        />
+        {isSearchOpen && !isCanvasLocked && (
+          <Suspense fallback={null}>
+            <MediaSearchModal
+              isOpen={isSearchOpen}
+              onClose={() => setIsSearchOpen(false)}
+              onSelect={handleSelectMedia}
+              initialUrl=""
+            />
+          </Suspense>
+        )}
       </div>
     );
   }
@@ -254,20 +273,26 @@ const ImageWidgetInner: React.FC<ImageWidgetProps> = ({
         <AlertCircle className="w-8 h-8 text-red-400 mb-2" />
         <p className="text-xs font-bold text-white mb-0.5">Image Failed to Load</p>
         <p className="text-[10px] text-gray-400 mb-3 max-w-[200px] truncate">{rawUrl}</p>
-        <button
-          type="button"
-          onClick={() => setIsSearchOpen(true)}
-          className="px-3 py-1.5 rounded-xl bg-gray-800 hover:bg-gray-700 text-xs text-blue-300 font-semibold transition-colors cursor-pointer"
-        >
-          Change Image / GIF
-        </button>
+        {!isCanvasLocked && (
+          <button
+            type="button"
+            onClick={() => setIsSearchOpen(true)}
+            className="px-3 py-1.5 rounded-xl bg-gray-800 hover:bg-gray-700 text-xs text-blue-300 font-semibold transition-colors cursor-pointer"
+          >
+            Change Image / GIF
+          </button>
+        )}
 
-        <MediaSearchModal
-          isOpen={isSearchOpen}
-          onClose={() => setIsSearchOpen(false)}
-          onSelect={handleSelectMedia}
-          initialUrl={rawUrl}
-        />
+        {isSearchOpen && !isCanvasLocked && (
+          <Suspense fallback={null}>
+            <MediaSearchModal
+              isOpen={isSearchOpen}
+              onClose={() => setIsSearchOpen(false)}
+              onSelect={handleSelectMedia}
+              initialUrl={rawUrl}
+            />
+          </Suspense>
+        )}
       </div>
     );
   }
@@ -365,12 +390,16 @@ const ImageWidgetInner: React.FC<ImageWidgetProps> = ({
         content
       )}
 
-      <MediaSearchModal
-        isOpen={isSearchOpen}
-        onClose={() => setIsSearchOpen(false)}
-        onSelect={handleSelectMedia}
-        initialUrl={rawUrl}
-      />
+      {isSearchOpen && !isCanvasLocked && (
+        <Suspense fallback={null}>
+          <MediaSearchModal
+            isOpen={isSearchOpen}
+            onClose={() => setIsSearchOpen(false)}
+            onSelect={handleSelectMedia}
+            initialUrl={rawUrl}
+          />
+        </Suspense>
+      )}
     </>
   );
 };

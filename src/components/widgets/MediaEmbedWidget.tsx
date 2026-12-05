@@ -1,6 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Tv, Volume2, VolumeX, RefreshCw, Edit2, Check } from 'lucide-react';
 import { isSafeExternalEmbedUrl } from '../../utils/urlSecurity';
+import { useDashboardStore } from '../../store/dashboardStore';
+import {
+  detectDisplayModeFullscreen,
+  resolveExternalBrowserLinkAccess,
+} from '../../utils/externalLinksPolicy';
+import { hasActiveParentPin } from '../../utils/pinValidation';
 
 export type EmbedPresetId = 'lofi' | 'fireplace' | 'nasa' | 'radar' | 'custom';
 
@@ -10,6 +16,7 @@ export interface MediaEmbedWidgetProps {
   muted?: boolean;
   latitude?: number;
   longitude?: number;
+  isCanvasLocked?: boolean;
   onUpdateConfig?: (updates: Record<string, any>) => void;
 }
 
@@ -54,11 +61,12 @@ function isEmbeddableUrl(rawUrl: string): boolean {
   );
 }
 
-// An embedded page can run its own scripts, play media and open links in a new tab, but can't
-// navigate the dashboard away, show alert dialogs, start downloads or reach the dashboard's storage.
-// YouTube and Windy work within this.
-const EMBED_SANDBOX =
+// An embedded page can run its own scripts, play media and optionally open links in a new tab
+// (omitted when kiosk link lock is active), without navigating the dashboard or touching storage.
+const EMBED_SANDBOX_WITH_POPUPS =
   'allow-scripts allow-same-origin allow-presentation allow-popups allow-forms';
+const EMBED_SANDBOX_NO_POPUPS =
+  'allow-scripts allow-same-origin allow-presentation allow-forms';
 
 export const MediaEmbedWidget: React.FC<MediaEmbedWidgetProps> = ({
   preset: initialPreset = 'lofi',
@@ -66,8 +74,10 @@ export const MediaEmbedWidget: React.FC<MediaEmbedWidgetProps> = ({
   muted: initialMuted = true,
   latitude = 30.2672,
   longitude = -97.7431,
+  isCanvasLocked = false,
   onUpdateConfig,
 }) => {
+  const settings = useDashboardStore((s) => s.settings);
   const [preset, setPreset] = useState<EmbedPresetId>(initialPreset);
   const [muted, setMuted] = useState<boolean>(initialMuted);
   const [iframeInitMuted, setIframeInitMuted] = useState<boolean>(initialMuted);
@@ -98,6 +108,9 @@ export const MediaEmbedWidget: React.FC<MediaEmbedWidgetProps> = ({
   }, [initialMuted]);
 
   const handleSelectPreset = (nextPreset: EmbedPresetId) => {
+    if (isCanvasLocked && nextPreset === 'custom' && !customUrl.trim()) {
+      return;
+    }
     setPreset(nextPreset);
     setIframeInitMuted(muted);
     if (nextPreset === 'custom' && !customUrl.trim()) {
@@ -105,12 +118,13 @@ export const MediaEmbedWidget: React.FC<MediaEmbedWidgetProps> = ({
     } else {
       setIsEditingCustom(false);
     }
-    if (onUpdateConfig) {
+    if (!isCanvasLocked && onUpdateConfig) {
       onUpdateConfig({ preset: nextPreset });
     }
   };
 
   const handleSaveCustomUrl = () => {
+    if (isCanvasLocked) return;
     const trimmed = urlDraft.trim();
     if (!isEmbeddableUrl(trimmed)) return;
     setIframeInitMuted(muted);
@@ -144,7 +158,7 @@ export const MediaEmbedWidget: React.FC<MediaEmbedWidgetProps> = ({
       setIframeInitMuted(nextMuted);
     }
 
-    if (onUpdateConfig) {
+    if (!isCanvasLocked && onUpdateConfig) {
       onUpdateConfig({ muted: nextMuted });
     }
   };
@@ -214,6 +228,17 @@ export const MediaEmbedWidget: React.FC<MediaEmbedWidgetProps> = ({
   };
 
   const iframeSrc = getActiveIframeUrl();
+  const isDocFullscreen =
+    typeof document !== 'undefined' && Boolean(document.fullscreenElement);
+  const linkAccess = resolveExternalBrowserLinkAccess({
+    policy: settings.externalBrowserLinksPolicy,
+    isDocumentFullscreen: isDocFullscreen,
+    isDisplayModeFullscreen: detectDisplayModeFullscreen(),
+    isKioskPinLocked: Boolean(hasActiveParentPin(settings) && settings.lockFullscreenKiosk),
+  });
+  const activeSandbox = linkAccess.canOpenInBrowser
+    ? EMBED_SANDBOX_WITH_POPUPS
+    : EMBED_SANDBOX_NO_POPUPS;
 
   return (
     <div className="w-full h-full flex flex-col justify-between overflow-hidden select-none rounded-xl">
@@ -222,7 +247,7 @@ export const MediaEmbedWidget: React.FC<MediaEmbedWidgetProps> = ({
         <div className="flex items-center gap-1.5 min-w-0">
           <Tv className="w-4 h-4 text-pink-400 shrink-0" />
           <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-            {EMBED_PRESETS.map((p) => (
+            {EMBED_PRESETS.filter((p) => !(isCanvasLocked && p.id === 'custom' && !customUrl.trim())).map((p) => (
               <button
                 key={p.id}
                 type="button"
@@ -240,7 +265,7 @@ export const MediaEmbedWidget: React.FC<MediaEmbedWidgetProps> = ({
         </div>
 
         <div className="flex items-center gap-1 shrink-0 pr-16">
-          {preset === 'custom' && customUrl.trim() && !isEditingCustom && (
+          {!isCanvasLocked && preset === 'custom' && customUrl.trim() && !isEditingCustom && (
             <button
               type="button"
               onClick={() => {
@@ -336,7 +361,7 @@ export const MediaEmbedWidget: React.FC<MediaEmbedWidgetProps> = ({
             title="Ambient Stream Embed"
             className="w-full h-full border-0"
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
-            sandbox={EMBED_SANDBOX}
+            sandbox={activeSandbox}
             referrerPolicy="strict-origin-when-cross-origin"
           />
         ) : (

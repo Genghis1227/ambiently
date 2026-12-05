@@ -159,38 +159,80 @@ export async function getPlexToken(): Promise<string | null> {
   return entry ? (entry.value as string) : null;
 }
 
+const PLEX_DISCOVERY_TTL_MS = 15 * 60 * 1000;
+let cachedPlexServers: { token: string; fetchedAt: number; servers: PlexServerResource[] } | null = null;
+let inFlightPlexServers: { token: string; promise: Promise<PlexServerResource[]> } | null = null;
+
+export function invalidatePlexServersCache(): void {
+  cachedPlexServers = null;
+  inFlightPlexServers = null;
+}
+
 export async function clearPlexToken(): Promise<void> {
-  await db.vault.delete(PLEX_SERVER_TOKENS_KEY);
+  invalidatePlexServersCache();
+  serverTokensLoad = null;
+  await db.vault.delete(PLEX_SERVER_TOKENS_KEY).catch(() => {});
   setServerTokens({ tokens: {}, ready: true });
-  await db.vault.delete('plex_auth_token');
-  await db.vault.delete('plex_selected_server');
-  await db.vault.delete('plex_selected_section');
+  await db.vault.delete('plex_auth_token').catch(() => {});
+  await db.vault.delete('plex_selected_server').catch(() => {});
+  await db.vault.delete('plex_selected_section').catch(() => {});
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('plex_auth_changed', { detail: { hasToken: false } }));
   }
 }
 
 // 4. Discover user Plex Media Servers (including secure plex.direct HTTPS connections)
-export async function getPlexServers(authToken: string): Promise<PlexServerResource[]> {
-  const url = `${PLEX_API_URL}/resources?includeHttps=1`;
-  const res = await fetch(url, {
-    method: 'GET',
-    headers: getPlexHeaders({
-      'X-Plex-Token': authToken,
-    }),
-  });
-
-  if (!res.ok) {
-    throw new Error(`Failed to fetch Plex servers: ${res.statusText}`);
+export async function getPlexServers(
+  authToken: string,
+  signal?: AbortSignal,
+  forceRefresh = false
+): Promise<PlexServerResource[]> {
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    cachedPlexServers &&
+    cachedPlexServers.token === authToken &&
+    now - cachedPlexServers.fetchedAt < PLEX_DISCOVERY_TTL_MS
+  ) {
+    return cachedPlexServers.servers;
   }
 
-  const data: PlexServerResource[] = await res.json();
-  // Filter only servers that provide the server role
-  const servers = data.filter((s) => s.provides && s.provides.includes('server'));
-  await rememberPlexServers(servers, authToken).catch((err) => {
-    console.warn('Could not save Plex server tokens on this device:', err);
-  });
-  return servers;
+  if (!forceRefresh && inFlightPlexServers && inFlightPlexServers.token === authToken) {
+    return inFlightPlexServers.promise;
+  }
+
+  const url = `${PLEX_API_URL}/resources?includeHttps=1`;
+  const requestPromise = (async () => {
+    const res = await fetch(url, {
+      method: 'GET',
+      signal,
+      headers: getPlexHeaders({
+        'X-Plex-Token': authToken,
+      }),
+    });
+
+    if (!res.ok) {
+      throw new Error(`Failed to fetch Plex servers: ${res.statusText}`);
+    }
+
+    const data: PlexServerResource[] = await res.json();
+    // Filter only servers that provide the server role
+    const servers = data.filter((s) => s.provides && s.provides.includes('server'));
+    cachedPlexServers = { token: authToken, fetchedAt: Date.now(), servers };
+    await rememberPlexServers(servers, authToken).catch((err) => {
+      console.warn('Could not save Plex server tokens on this device:', err);
+    });
+    return servers;
+  })();
+
+  inFlightPlexServers = { token: authToken, promise: requestPromise };
+  try {
+    return await requestPromise;
+  } finally {
+    if (inFlightPlexServers?.promise === requestPromise) {
+      inFlightPlexServers = null;
+    }
+  }
 }
 
 // Each server's token, by connection address, kept on this device only. Saved photo links don't
@@ -229,12 +271,24 @@ export function subscribePlexServerTokens(listener: () => void): () => void {
   };
 }
 
+let lastSavedTokensJson: string | null = null;
+
 async function rememberPlexServers(servers: PlexServerResource[], accountToken: string): Promise<void> {
   const tokens = serverTokensFrom(servers, accountToken);
+  const serialized = JSON.stringify(tokens);
+  if (serverTokenState.ready && lastSavedTokensJson === serialized) {
+    return;
+  }
+  const currentSerialized = JSON.stringify(serverTokenState.tokens);
+  if (serverTokenState.ready && currentSerialized === serialized) {
+    lastSavedTokensJson = serialized;
+    return;
+  }
+  lastSavedTokensJson = serialized;
   setServerTokens({ tokens, ready: true });
   await db.vault.put({
     key: PLEX_SERVER_TOKENS_KEY,
-    value: JSON.stringify(tokens),
+    value: serialized,
     description: 'Plex server tokens for this device only',
     updated_at: new Date().toISOString(),
   });

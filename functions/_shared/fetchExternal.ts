@@ -17,9 +17,9 @@ export class ExternalFetchError extends Error {
 // Names that only mean something inside a home or office network
 const PRIVATE_NAME_ENDINGS = ['localhost', 'local', 'internal', 'intranet', 'lan', 'home', 'localdomain', 'home.arpa'];
 
-// Loopback, "this network", link-local (cloud metadata), multicast and reserved — ALWAYS blocked even in LAN mode
+// Loopback, "this network", link-local (cloud metadata), Alibaba IMDS, multicast and reserved — ALWAYS blocked even in LAN mode
 const ALWAYS_BLOCKED_IPV4: [number, number][] = [
-  [0x00000000, 8], [0x7f000000, 8], [0xa9fe0000, 16],
+  [0x00000000, 8], [0x646464c8, 32], [0x7f000000, 8], [0xa9fe0000, 16],
   [0xc0000000, 24], [0xc0000200, 24], [0xc6120000, 15],
   [0xc6336400, 24], [0xcb007100, 24], [0xe0000000, 4], [0xf0000000, 4],
 ];
@@ -149,6 +149,8 @@ export function verifyOptionalServerApiKey(request: Request): Response | null {
   const supplied = headerKey || bearerKey || cookieKey;
 
   if (!supplied || !timingSafeEqualUtf8(supplied, configuredKey)) {
+    const rateLimited = checkApiRateLimit(request, 'api-key-auth-fail', 20, 60_000);
+    if (rateLimited) return rateLimited;
     return new Response(JSON.stringify({ error: 'Valid server API key required.' }), {
       status: 401,
       headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
@@ -342,6 +344,9 @@ async function readCappedBytes(
 }
 
 export function encodeBytesToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+  }
   const chunkSize = 0x8000;
   const parts: string[] = [];
   for (let i = 0; i < bytes.length; i += chunkSize) {

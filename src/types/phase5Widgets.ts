@@ -154,6 +154,7 @@ export interface HaMediaPlayerRequest {
   baseUrl: string;
   accessToken?: string;
   entityId: string;
+  lastArtworkKey?: string;
 }
 
 export interface HaMediaPlayerResponse {
@@ -170,6 +171,8 @@ export interface HaMediaPlayerResponse {
   volumeLevel?: number;
   isMuted?: boolean;
   artworkDataUrl?: string;
+  artworkKey?: string;
+  artworkUnchanged?: boolean;
   blockedByLanGate?: boolean;
   error?: string;
 }

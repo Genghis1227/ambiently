@@ -32,6 +32,7 @@ import { TileErrorBoundary } from '../common/TileErrorBoundary';
 import type { CorkboardContextMenuState } from './CorkboardContextMenu';
 import { computeCardDragLayout } from '../../utils/cardDragTransform';
 import { useSharedClock } from '../../utils/sharedClock';
+import { useDisplayActivity } from '../../utils/displayActivity';
 import { safeCssBackgroundUrl } from '../../utils/urlSecurity';
 
 const WorldClockWidget = React.lazy(() =>
@@ -195,6 +196,7 @@ interface CorkboardProps {
   onUpdateWidget?: (widgetId: string, updates: Partial<DashboardWidget>) => void;
   onUpdateTab?: (tabId: string, updates: Partial<DashboardTab>) => void;
   onAuthorizeSettings?: (onAuthorized: () => void, prompt?: { title?: string; subtitle?: string }) => void;
+  onAuthorizePinAction?: (onAuthorized: () => void, prompt?: { title?: string; subtitle?: string }) => void;
   snapToGrid?: boolean;
   isCanvasLocked?: boolean;
 }
@@ -246,6 +248,7 @@ interface CanvasWidgetBodyProps {
   onOpenWidgetSettings: (widget: DashboardWidget) => void;
   onToggleWidgetFullScreen: (widget: DashboardWidget, makeFullScreen: boolean) => void;
   onAuthorizeAction?: (onAuthorized: () => void, prompt?: { title?: string; subtitle?: string }) => void;
+  onAuthorizePinAction?: (onAuthorized: () => void, prompt?: { title?: string; subtitle?: string }) => void;
   stickyNotes?: StickyNoteItem[];
   stickyActions?: StickyCanvasActions;
 }
@@ -262,6 +265,7 @@ const MemoizedCanvasWidgetBody: React.FC<CanvasWidgetBodyProps> = React.memo(({
   onOpenWidgetSettings,
   onToggleWidgetFullScreen,
   onAuthorizeAction,
+  onAuthorizePinAction,
   stickyNotes,
   stickyActions,
 }) => {
@@ -374,6 +378,7 @@ const MemoizedCanvasWidgetBody: React.FC<CanvasWidgetBodyProps> = React.memo(({
           textSize={widget.config?.textSize}
           showSnippet={widget.config?.showSnippet !== false}
           isLight={isWidgetLight}
+          isCanvasLocked={isCanvasLocked}
           onUpdateConfig={handleConfigUpdate}
         />
       ) : widget.type === 'photo_frame' ? (
@@ -402,6 +407,7 @@ const MemoizedCanvasWidgetBody: React.FC<CanvasWidgetBodyProps> = React.memo(({
           muted={widget.config?.muted ?? true}
           latitude={widget.config?.latitude}
           longitude={widget.config?.longitude}
+          isCanvasLocked={isCanvasLocked}
           onUpdateConfig={handleConfigUpdate}
         />
       ) : widget.type === 'textbox' ? (
@@ -418,12 +424,13 @@ const MemoizedCanvasWidgetBody: React.FC<CanvasWidgetBodyProps> = React.memo(({
           bgStyle={widget.config?.bgStyle}
           transparentBg={isFramelessWidget}
           isLight={isWidgetLight}
-          onUpdateConfig={handleConfigUpdate}
+          onUpdateConfig={!isCanvasLocked && canUpdateWidget ? handleConfigUpdate : undefined}
         />
       ) : widget.type === 'image' ? (
         <ImageWidget
           id={widget.id}
           config={imageWidgetConfig}
+          isCanvasLocked={isCanvasLocked}
           onUpdateConfig={handleConfigUpdate}
         />
       ) : widget.type === 'sticky_notes' && stickyActions ? (
@@ -437,6 +444,7 @@ const MemoizedCanvasWidgetBody: React.FC<CanvasWidgetBodyProps> = React.memo(({
           onPinNoteToCanvas={stickyActions.onPinNoteToCanvas}
           onUnpinNoteFromCanvas={stickyActions.onUnpinNoteFromCanvas}
           isLight={isWidgetLight}
+          isCanvasLocked={isCanvasLocked}
         />
       ) : widget.type === 'chores' ? (
         isFullScreen ? (
@@ -602,7 +610,7 @@ const MemoizedCanvasWidgetBody: React.FC<CanvasWidgetBodyProps> = React.memo(({
           isLight={isWidgetLight}
           transparentBg={isFramelessWidget}
           onOpenSettings={handleOpenSettings}
-          onAuthorizeAction={onAuthorizeAction}
+          onAuthorizeAction={onAuthorizePinAction || onAuthorizeAction}
         />
       ) : widget.type === 'now_playing' ? (
         <NowPlayingWidget
@@ -612,7 +620,7 @@ const MemoizedCanvasWidgetBody: React.FC<CanvasWidgetBodyProps> = React.memo(({
           isLight={isWidgetLight}
           transparentBg={isFramelessWidget}
           onOpenSettings={handleOpenSettings}
-          onAuthorizeAction={onAuthorizeAction}
+          onAuthorizeAction={onAuthorizePinAction || onAuthorizeAction}
         />
       ) : null}
       </React.Suspense>
@@ -640,7 +648,6 @@ interface CanvasCardEventHandlers {
     type: 'note' | 'widget',
     pos?: NonNullable<DashboardWidget['freeformPos']>
   ) => void;
-  onPointerMove: (e: React.PointerEvent | PointerEvent) => void;
   onPointerUp: (e?: React.PointerEvent | PointerEvent) => void;
   onUpdateWidgetPos?: (
     widgetId: string,
@@ -665,7 +672,7 @@ interface MemoizedCanvasWidgetCardProps {
   defaultWidgetStyle: DefaultWidgetFrameStyle;
   reduceVisualEffects: boolean;
   dockPaddingClass: string;
-  topZIndex: number;
+  topZIndexRef: React.RefObject<number>;
   canUpdateWidget: boolean;
   hasUpdateWidgetPos: boolean;
   hasRemoveWidget: boolean;
@@ -683,6 +690,7 @@ interface MemoizedCanvasWidgetCardProps {
   onOpenWidgetSettings: (widget: DashboardWidget) => void;
   onToggleWidgetFullScreen: (widget: DashboardWidget, makeFullScreen: boolean) => void;
   onAuthorizeAction?: (onAuthorized: () => void, prompt?: { title?: string; subtitle?: string }) => void;
+  onAuthorizePinAction?: (onAuthorized: () => void, prompt?: { title?: string; subtitle?: string }) => void;
   onSetExpandedCompactToolbarId: React.Dispatch<React.SetStateAction<string | null>>;
   onSetContextMenu: React.Dispatch<React.SetStateAction<CorkboardContextMenuState | null>>;
   handlersRef: React.RefObject<CanvasCardEventHandlers | null>;
@@ -705,7 +713,7 @@ const MemoizedCanvasWidgetCard: React.FC<MemoizedCanvasWidgetCardProps> = React.
   defaultWidgetStyle,
   reduceVisualEffects,
   dockPaddingClass,
-  topZIndex,
+  topZIndexRef,
   canUpdateWidget,
   hasUpdateWidgetPos,
   hasRemoveWidget,
@@ -723,6 +731,7 @@ const MemoizedCanvasWidgetCard: React.FC<MemoizedCanvasWidgetCardProps> = React.
   onOpenWidgetSettings,
   onToggleWidgetFullScreen,
   onAuthorizeAction,
+  onAuthorizePinAction,
   onSetExpandedCompactToolbarId,
   onSetContextMenu,
   handlersRef,
@@ -765,7 +774,9 @@ const MemoizedCanvasWidgetCard: React.FC<MemoizedCanvasWidgetCardProps> = React.
   const showSettingsAction = !isCanvasLocked && canUpdateWidget;
   const showLayersAction = !isCanvasLocked && hasUpdateWidgetPos && !isFullScreen;
   const showFullScreenAction =
-    hasUpdateWidgetPos && shouldShowWidgetToolbarFullscreenButton(widget.type, isFullScreen);
+    !isCanvasLocked &&
+    hasUpdateWidgetPos &&
+    shouldShowWidgetToolbarFullscreenButton(widget.type, isFullScreen);
   const showRemoveAction = !isCanvasLocked && hasRemoveWidget;
   const hasAnyToolbarActions =
     showRotateAction ||
@@ -804,7 +815,7 @@ const MemoizedCanvasWidgetCard: React.FC<MemoizedCanvasWidgetCardProps> = React.
       onPointerDownCapture={(e) => {
         if (isPortalEvent(e)) return;
         if (isSwipeNavigationActive) return;
-        if (!isFullScreen && !isCanvasLocked && !pos?.isBackground && (pos?.zIndex || 1) < topZIndex) {
+        if (!isFullScreen && !isCanvasLocked && !pos?.isBackground && (pos?.zIndex || 1) < topZIndexRef.current) {
           handlersRef.current?.onBringToFront(widget.id, 'widget');
         }
       }}
@@ -822,10 +833,6 @@ const MemoizedCanvasWidgetCard: React.FC<MemoizedCanvasWidgetCardProps> = React.
           isBackground: Boolean(pos.isBackground),
           rotation: pos.rotation,
         });
-      }}
-      onPointerMove={(e) => {
-        if (isPortalEvent(e)) return;
-        handlersRef.current?.onPointerMove(e);
       }}
       onPointerUp={(e) => {
         if (isPortalEvent(e)) return;
@@ -1151,6 +1158,7 @@ const MemoizedCanvasWidgetCard: React.FC<MemoizedCanvasWidgetCardProps> = React.
           onOpenWidgetSettings={onOpenWidgetSettings}
           onToggleWidgetFullScreen={onToggleWidgetFullScreen}
           onAuthorizeAction={onAuthorizeAction}
+          onAuthorizePinAction={onAuthorizePinAction}
           stickyNotes={widget.type === 'sticky_notes' ? stickyNotes : undefined}
           stickyActions={widget.type === 'sticky_notes' ? stickyActions : undefined}
         />
@@ -1170,12 +1178,12 @@ const DEFAULT_NOTE_FREEFORM_POS: NonNullable<StickyNoteItem['freeformPos']> = {
 
 interface MemoizedCanvasStickyNoteCardProps {
   note: StickyNoteItem;
-  nowMs: number;
+  isExpiringSoon: boolean;
   isCanvasLocked: boolean;
   isSwipeNavigationActive: boolean;
   isHighlighted: boolean;
   hasStickyNotesTile: boolean;
-  topZIndex: number;
+  topZIndexRef: React.RefObject<number>;
   isDragging: boolean;
   activeDragPos: { xRatio: number; yRatio: number } | null;
   activeContainerSize: { width: number; height: number } | null;
@@ -1190,12 +1198,12 @@ interface MemoizedCanvasStickyNoteCardProps {
 
 const MemoizedCanvasStickyNoteCard: React.FC<MemoizedCanvasStickyNoteCardProps> = React.memo(({
   note,
-  nowMs,
+  isExpiringSoon,
   isCanvasLocked,
   isSwipeNavigationActive,
   isHighlighted,
   hasStickyNotesTile,
-  topZIndex,
+  topZIndexRef,
   isDragging,
   activeDragPos,
   activeContainerSize,
@@ -1209,9 +1217,6 @@ const MemoizedCanvasStickyNoteCard: React.FC<MemoizedCanvasStickyNoteCardProps> 
 }) => {
   const pos = note.freeformPos || DEFAULT_NOTE_FREEFORM_POS;
   const isActiveManipulating = isDragging || isResizing || isRotating;
-  const isExpiringSoon =
-    Boolean(note.expiresAt) &&
-    new Date(note.expiresAt!).getTime() - nowMs < 12 * 60 * 60 * 1000;
   const fontSizeClass = FONT_SIZE_CLASSES[note.fontSize || 'base'];
 
   const layout = computeCardDragLayout({
@@ -1249,7 +1254,7 @@ const MemoizedCanvasStickyNoteCard: React.FC<MemoizedCanvasStickyNoteCardProps> 
       onPointerDownCapture={(e) => {
         if (isPortalEvent(e)) return;
         if (isSwipeNavigationActive) return;
-        if (!isCanvasLocked && !pos?.isBackground && (pos?.zIndex || 1) < topZIndex) {
+        if (!isCanvasLocked && !pos?.isBackground && (pos?.zIndex || 1) < topZIndexRef.current) {
           handlersRef.current?.onBringToFront(note.id, 'note');
         }
       }}
@@ -1267,10 +1272,6 @@ const MemoizedCanvasStickyNoteCard: React.FC<MemoizedCanvasStickyNoteCardProps> 
           isBackground: Boolean(pos.isBackground),
           rotation: pos.rotation,
         });
-      }}
-      onPointerMove={(e) => {
-        if (isPortalEvent(e)) return;
-        handlersRef.current?.onPointerMove(e);
       }}
       onPointerUp={(e) => {
         if (isPortalEvent(e)) return;
@@ -1529,50 +1530,50 @@ const MemoizedCanvasStickyNoteCard: React.FC<MemoizedCanvasStickyNoteCardProps> 
       </div>
 
       {/* Note Bottom Actions: 1-Click Color Swatches, Tilt, Edit & Archive/Delete */}
-      <div
-        data-kiosk-edit-chrome="true"
-        className="flex items-center justify-between gap-1 pt-1.5 border-t border-black/10 mt-1.5 opacity-90 md:opacity-0 md:group-hover:opacity-100 transition-opacity pr-3 shrink-0"
-      >
-        <div className="flex items-center gap-1">
-          {COLOR_PALETTE.map((color) => (
+      {!isCanvasLocked && (
+        <div
+          data-kiosk-edit-chrome="true"
+          className="flex items-center justify-between gap-1 pt-1.5 border-t border-black/10 mt-1.5 opacity-90 md:opacity-0 md:group-hover:opacity-100 transition-opacity pr-3 shrink-0"
+        >
+          <div className="flex items-center gap-1">
+            {COLOR_PALETTE.map((color) => (
+              <button
+                key={color}
+                type="button"
+                data-no-drag="true"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handlersRef.current?.onUpdateNote(note.id, { bgColor: color });
+                }}
+                onPointerDown={(e) => e.stopPropagation()}
+                style={{ backgroundColor: color }}
+                title="Change note color"
+                className={`w-3.5 h-3.5 rounded-full border transition-transform cursor-pointer ${
+                  (note.bgColor || '#fef08a') === color
+                    ? 'border-gray-900 scale-125 ring-1 ring-gray-900/50'
+                    : 'border-black/25 hover:scale-110'
+                }`}
+              />
+            ))}
+          </div>
+
+          <div className="flex items-center gap-0.5">
             <button
-              key={color}
               type="button"
               data-no-drag="true"
               onClick={(e) => {
                 e.stopPropagation();
-                handlersRef.current?.onUpdateNote(note.id, { bgColor: color });
+                handlersRef.current?.onUpdateNotePos(note.id, {
+                  ...pos,
+                  rotation: 0,
+                });
               }}
               onPointerDown={(e) => e.stopPropagation()}
-              style={{ backgroundColor: color }}
-              title="Change note color"
-              className={`w-3.5 h-3.5 rounded-full border transition-transform cursor-pointer ${
-                (note.bgColor || '#fef08a') === color
-                  ? 'border-gray-900 scale-125 ring-1 ring-gray-900/50'
-                  : 'border-black/25 hover:scale-110'
-              }`}
-            />
-          ))}
-        </div>
-
-        <div className="flex items-center gap-0.5">
-          <button
-            type="button"
-            data-no-drag="true"
-            onClick={(e) => {
-              e.stopPropagation();
-              handlersRef.current?.onUpdateNotePos(note.id, {
-                ...pos,
-                rotation: 0,
-              });
-            }}
-            onPointerDown={(e) => e.stopPropagation()}
-            className="px-1 py-0.5 rounded text-[9px] font-mono text-gray-700 hover:bg-black/10 transition-all cursor-pointer"
-            title="Straighten note (0°)"
-          >
-            0°
-          </button>
-          {!isCanvasLocked && (
+              className="px-1 py-0.5 rounded text-[9px] font-mono text-gray-700 hover:bg-black/10 transition-all cursor-pointer"
+              title="Straighten note (0°)"
+            >
+              0°
+            </button>
             <button
               type="button"
               data-no-drag="true"
@@ -1586,9 +1587,9 @@ const MemoizedCanvasStickyNoteCard: React.FC<MemoizedCanvasStickyNoteCardProps> 
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
-          )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Bottom Right Resize Handle for Sticky Note */}
       {!isCanvasLocked && (
@@ -1660,6 +1661,7 @@ export const Corkboard: React.FC<CorkboardProps> = React.memo(({
   onUpdateWidget,
   onUpdateTab,
   onAuthorizeSettings,
+  onAuthorizePinAction,
   snapToGrid = false,
   isCanvasLocked = false,
 }) => {
@@ -2862,7 +2864,12 @@ export const Corkboard: React.FC<CorkboardProps> = React.memo(({
     [widgets]
   );
 
-  const minuteClock = useSharedClock('minute');
+  const { isCanvasOccluded } = useDisplayActivity();
+  const hasExpiringNotes = useMemo(
+    () => notes.some((n) => !n.archivedAt && Boolean(n.expiresAt)),
+    [notes]
+  );
+  const minuteClock = useSharedClock('minute', hasExpiringNotes && !isCanvasOccluded);
   const nowMs = minuteClock.getTime();
 
   const activeNotes = useMemo(
@@ -2900,6 +2907,10 @@ export const Corkboard: React.FC<CorkboardProps> = React.memo(({
     }
     return max;
   }, [widgets, notes]);
+  const topZIndexRef = useRef(topZIndex);
+  useEffect(() => {
+    topZIndexRef.current = topZIndex;
+  }, [topZIndex]);
 
   const cardHandlersRef = useRef<CanvasCardEventHandlers | null>(null);
   useEffect(() => {
@@ -2908,7 +2919,6 @@ export const Corkboard: React.FC<CorkboardProps> = React.memo(({
       onBringToFront: handleBringToFront,
       onRotatePointerDown: handleRotatePointerDown,
       onResizePointerDown: handleResizePointerDown,
-      onPointerMove: handlePointerMove,
       onPointerUp: handlePointerUp,
       onUpdateWidgetPos,
       onUpdateWidget,
@@ -2933,7 +2943,6 @@ export const Corkboard: React.FC<CorkboardProps> = React.memo(({
   return (
     <div
       ref={containerRef}
-      onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
       onContextMenu={(e) => {
@@ -3070,7 +3079,7 @@ export const Corkboard: React.FC<CorkboardProps> = React.memo(({
             defaultWidgetStyle={defaultWidgetStyle}
             reduceVisualEffects={reduceVisualEffects}
             dockPaddingClass={dockPaddingClass}
-            topZIndex={topZIndex}
+            topZIndexRef={topZIndexRef}
             canUpdateWidget={Boolean(onUpdateWidget)}
             hasUpdateWidgetPos={Boolean(onUpdateWidgetPos)}
             hasRemoveWidget={Boolean(onRemoveWidget)}
@@ -3088,6 +3097,7 @@ export const Corkboard: React.FC<CorkboardProps> = React.memo(({
             onOpenWidgetSettings={handleOpenWidgetSettings}
             onToggleWidgetFullScreen={handleToggleWidgetFullScreen}
             onAuthorizeAction={onAuthorizeSettings}
+            onAuthorizePinAction={onAuthorizePinAction}
             onSetExpandedCompactToolbarId={setExpandedCompactToolbarId}
             onSetContextMenu={setContextMenu}
             handlersRef={cardHandlersRef}
@@ -3100,17 +3110,20 @@ export const Corkboard: React.FC<CorkboardProps> = React.memo(({
         const isDragging = draggingId === note.id;
         const isRotating = rotatingId === note.id;
         const isResizing = resizingId === note.id;
+        const isExpiringSoon =
+          Boolean(note.expiresAt) &&
+          new Date(note.expiresAt!).getTime() - nowMs < 12 * 60 * 60 * 1000;
 
         return (
           <MemoizedCanvasStickyNoteCard
             key={note.id}
             note={note}
-            nowMs={nowMs}
+            isExpiringSoon={isExpiringSoon}
             isCanvasLocked={isCanvasLocked}
             isSwipeNavigationActive={isSwipeNavigationActive}
             isHighlighted={highlightedNoteId === note.id}
             hasStickyNotesTile={hasStickyNotesTile}
-            topZIndex={topZIndex}
+            topZIndexRef={topZIndexRef}
             isDragging={isDragging}
             activeDragPos={isDragging ? dragPos : null}
             activeContainerSize={isDragging ? activeContainerSize : null}

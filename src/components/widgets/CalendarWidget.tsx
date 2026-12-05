@@ -241,16 +241,184 @@ function sortDayEvents(dayEvents: CalendarEvent[]): CalendarEvent[] {
   });
 }
 
-const TimelineGridView: React.FC<{
-  days: { date: Date; isToday: boolean; events: CalendarEvent[] }[];
+function buildDayEventsMap(
+  events: CalendarEvent[],
+  rangeStart: Date,
+  rangeEnd: Date
+): Map<string, CalendarEvent[]> {
+  const buckets = new Map<string, CalendarEvent[]>();
+  const minStart = new Date(rangeStart.getFullYear(), rangeStart.getMonth(), rangeStart.getDate());
+  const maxEnd = new Date(rangeEnd.getFullYear(), rangeEnd.getMonth(), rangeEnd.getDate());
+  const minStartMs = minStart.getTime();
+  const maxEndMs = maxEnd.getTime();
+
+  for (const evt of events) {
+    let startDay: Date;
+    let endDay: Date;
+
+    if (evt.isAllDay) {
+      startDay = parseEventLocalDate(evt.start, true);
+      const startMs = startDay.getTime();
+      if (Number.isNaN(startMs)) continue;
+      endDay = startDay;
+      if (evt.end) {
+        const endParsed = parseEventLocalDate(evt.end, true);
+        if (!Number.isNaN(endParsed.getTime()) && endParsed.getTime() > startMs) {
+          endDay = new Date(endParsed.getFullYear(), endParsed.getMonth(), endParsed.getDate() - 1);
+        }
+      }
+    } else {
+      const startDate = new Date(evt.start);
+      const startMs = startDate.getTime();
+      if (Number.isNaN(startMs)) continue;
+      startDay = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
+      const endMs = evt.end ? new Date(evt.end).getTime() : startMs;
+      if (evt.end && !Number.isNaN(endMs) && endMs > startMs) {
+        const endBoundary = new Date(endMs - 1);
+        endDay = new Date(endBoundary.getFullYear(), endBoundary.getMonth(), endBoundary.getDate());
+      } else {
+        endDay = startDay;
+      }
+    }
+
+    if (endDay.getTime() < minStartMs || startDay.getTime() > maxEndMs) {
+      continue;
+    }
+
+    const curStart = startDay.getTime() < minStartMs ? minStart : startDay;
+    const curEnd = endDay.getTime() > maxEndMs ? maxEnd : endDay;
+    const endCursorMs = curEnd.getTime();
+    const cursor = new Date(curStart.getFullYear(), curStart.getMonth(), curStart.getDate());
+
+    while (cursor.getTime() <= endCursorMs) {
+      const key = localDateKey(cursor);
+      const bucket = buckets.get(key);
+      if (bucket) {
+        bucket.push(evt);
+      } else {
+        buckets.set(key, [evt]);
+      }
+      cursor.setDate(cursor.getDate() + 1);
+    }
+  }
+
+  for (const [key, list] of buckets.entries()) {
+    buckets.set(key, sortDayEvents(list));
+  }
+  return buckets;
+}
+
+interface DayCol {
+  date: Date;
+  dateKey: string;
+  events: CalendarEvent[];
+}
+
+interface MonthCell {
+  day: number;
+  dateObj: Date;
+  dateKey: string;
+  events: CalendarEvent[];
+}
+
+function computeCalendarGridViews(params: {
+  view: CalendarViewMode;
+  filteredEvents: CalendarEvent[];
+  baseYear: number;
+  baseMonth: number;
+  baseDay: number;
+  weekStart: Date;
+  weekEnd: Date;
+  startOfMonth: Date;
+  endOfMonth: Date;
+  totalDaysInMonth: number;
+  monthYear: number;
+  monthIndex: number;
+}): { threeDays: DayCol[]; weekDays: DayCol[]; monthDays: MonthCell[] } {
+  const {
+    view,
+    filteredEvents,
+    baseYear,
+    baseMonth,
+    baseDay,
+    weekStart,
+    weekEnd,
+    startOfMonth,
+    endOfMonth,
+    totalDaysInMonth,
+    monthYear,
+    monthIndex,
+  } = params;
+
+  if (view === '3day') {
+    const rangeStart = new Date(baseYear, baseMonth, baseDay);
+    const rangeEnd = new Date(baseYear, baseMonth, baseDay + 2);
+    const map = buildDayEventsMap(filteredEvents, rangeStart, rangeEnd);
+    return {
+      threeDays: [0, 1, 2].map((offset) => {
+        const d = new Date(baseYear, baseMonth, baseDay + offset);
+        const dateKey = localDateKey(d);
+        return {
+          date: d,
+          dateKey,
+          events: map.get(dateKey) ?? [],
+        };
+      }),
+      weekDays: [],
+      monthDays: [],
+    };
+  }
+
+  if (view === 'week') {
+    const map = buildDayEventsMap(filteredEvents, weekStart, weekEnd);
+    return {
+      threeDays: [],
+      weekDays: [0, 1, 2, 3, 4, 5, 6].map((offset) => {
+        const d = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + offset);
+        const dateKey = localDateKey(d);
+        return {
+          date: d,
+          dateKey,
+          events: map.get(dateKey) ?? [],
+        };
+      }),
+      monthDays: [],
+    };
+  }
+
+  if (view === 'month') {
+    const map = buildDayEventsMap(filteredEvents, startOfMonth, endOfMonth);
+    return {
+      threeDays: [],
+      weekDays: [],
+      monthDays: Array.from({ length: totalDaysInMonth }, (_, i) => {
+        const day = i + 1;
+        const dateObj = new Date(monthYear, monthIndex, day);
+        const dateKey = localDateKey(dateObj);
+        return {
+          day,
+          dateObj,
+          dateKey,
+          events: map.get(dateKey) ?? [],
+        };
+      }),
+    };
+  }
+
+  return { threeDays: [], weekDays: [], monthDays: [] };
+}
+
+const TimelineGridView = React.memo<{
+  days: DayCol[];
   colCount: 3 | 7;
   hasAllDay: boolean;
   timeGridRef: React.RefObject<HTMLDivElement | null>;
   isLight: boolean;
-  now: Date;
+  todayKey: string;
+  nowMinutes: number;
   hour12: boolean;
   onSelectDay: (date: Date) => void;
-}> = ({ days, colCount, hasAllDay, timeGridRef, isLight, now, hour12, onSelectDay }) => {
+}>(({ days, colCount, hasAllDay, timeGridRef, isLight, todayKey, nowMinutes, hour12, onSelectDay }) => {
   return (
     <div
       className={`flex-1 flex flex-col justify-between overflow-hidden border rounded-2xl ${
@@ -267,52 +435,55 @@ const TimelineGridView: React.FC<{
       >
         <div className={`w-12 md:w-14 shrink-0 border-r ${isLight ? 'border-slate-200' : 'border-gray-800/80'}`} />
         <div className={`flex-1 grid ${colCount === 3 ? 'grid-cols-3' : 'grid-cols-7'}`}>
-          {days.map((col, idx) => (
-            <div
-              key={idx}
-              onClick={() => onSelectDay(col.date)}
-              className={`flex items-center justify-between p-2 md:p-2.5 border-r last:border-r-0 cursor-pointer ${
-                isLight ? 'border-slate-200' : 'border-gray-800/80'
-              } ${col.isToday ? (isLight ? 'bg-blue-100/60' : 'bg-blue-950/30') : ''}`}
-            >
-              <div className="flex items-center gap-1.5 md:gap-2 min-w-0">
-                <span
-                  className={`w-6 h-6 md:w-8 md:h-8 rounded-full flex items-center justify-center text-xs md:text-sm font-black font-mono shadow-xs shrink-0 ${
-                    col.isToday
-                      ? 'bg-blue-600 text-white'
-                      : isLight
-                      ? 'bg-slate-200 text-slate-800'
-                      : 'bg-gray-800/80 text-white'
-                  }`}
-                >
-                  {col.date.getDate()}
-                </span>
-                <div className="flex flex-col leading-tight min-w-0">
+          {days.map((col, idx) => {
+            const isToday = col.dateKey === todayKey;
+            return (
+              <div
+                key={idx}
+                onClick={() => onSelectDay(col.date)}
+                className={`flex items-center justify-between p-2 md:p-2.5 border-r last:border-r-0 cursor-pointer ${
+                  isLight ? 'border-slate-200' : 'border-gray-800/80'
+                } ${isToday ? (isLight ? 'bg-blue-100/60' : 'bg-blue-950/30') : ''}`}
+              >
+                <div className="flex items-center gap-1.5 md:gap-2 min-w-0">
                   <span
-                    className={`text-[11px] md:text-xs font-bold uppercase tracking-wide truncate ${
-                      col.isToday
-                        ? isLight ? 'text-blue-900 font-black' : 'text-blue-300 font-black'
-                        : isLight ? 'text-slate-800' : 'text-gray-200'
+                    className={`w-6 h-6 md:w-8 md:h-8 rounded-full flex items-center justify-center text-xs md:text-sm font-black font-mono shadow-xs shrink-0 ${
+                      isToday
+                        ? 'bg-blue-600 text-white'
+                        : isLight
+                        ? 'bg-slate-200 text-slate-800'
+                        : 'bg-gray-800/80 text-white'
                     }`}
                   >
-                    {col.date.toLocaleDateString([], { weekday: 'short' })}
+                    {col.date.getDate()}
                   </span>
-                  <span
-                    className={`text-[9.5px] md:text-[10px] font-semibold truncate ${
-                      isLight ? 'text-slate-500' : 'text-gray-400'
-                    }`}
-                  >
-                    {col.date.toLocaleDateString([], { month: 'short' })}
-                  </span>
+                  <div className="flex flex-col leading-tight min-w-0">
+                    <span
+                      className={`text-[11px] md:text-xs font-bold uppercase tracking-wide truncate ${
+                        isToday
+                          ? isLight ? 'text-blue-900 font-black' : 'text-blue-300 font-black'
+                          : isLight ? 'text-slate-800' : 'text-gray-200'
+                      }`}
+                    >
+                      {col.date.toLocaleDateString([], { weekday: 'short' })}
+                    </span>
+                    <span
+                      className={`text-[9.5px] md:text-[10px] font-semibold truncate ${
+                        isLight ? 'text-slate-500' : 'text-gray-400'
+                      }`}
+                    >
+                      {col.date.toLocaleDateString([], { month: 'short' })}
+                    </span>
+                  </div>
                 </div>
+                {isToday && colCount === 3 && (
+                  <span className="text-[9px] md:text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-blue-500/25 text-blue-400 border border-blue-500/40 shadow-xs uppercase tracking-wider hidden sm:inline">
+                    Today
+                  </span>
+                )}
               </div>
-              {col.isToday && colCount === 3 && (
-                <span className="text-[9px] md:text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-blue-500/25 text-blue-400 border border-blue-500/40 shadow-xs uppercase tracking-wider hidden sm:inline">
-                  Today
-                </span>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 
@@ -397,8 +568,8 @@ const TimelineGridView: React.FC<{
             {/* Columns */}
             <div className={`grid ${colCount === 3 ? 'grid-cols-3' : 'grid-cols-7'} h-full`}>
               {days.map((col, idx) => {
+                const isToday = col.dateKey === todayKey;
                 const timedLayout = layoutTimedEvents(col.events, col.date);
-                const nowMinutes = now.getHours() * 60 + now.getMinutes();
                 const nowTop = (nowMinutes / 60) * HOUR_HEIGHT;
 
                 return (
@@ -406,10 +577,10 @@ const TimelineGridView: React.FC<{
                     key={idx}
                     className={`relative h-full border-r last:border-r-0 ${
                       isLight ? 'border-slate-200/80' : 'border-gray-800/60'
-                    } ${col.isToday ? (isLight ? 'bg-blue-50/50' : 'bg-blue-950/10') : ''}`}
+                    } ${isToday ? (isLight ? 'bg-blue-50/50' : 'bg-blue-950/10') : ''}`}
                   >
                     {/* Current Time Red Indicator Line */}
-                    {col.isToday && (
+                    {isToday && (
                       <div
                         style={{ top: `${nowTop}px` }}
                         className="absolute left-0 right-0 border-t-2 border-red-500 z-20 pointer-events-none flex items-center"
@@ -481,7 +652,7 @@ const TimelineGridView: React.FC<{
       </div>
     </div>
   );
-};
+});
 
 export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
   sources = DEFAULT_SOURCES,
@@ -809,64 +980,94 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
     setSelectedProfileId(null);
   };
 
-  // Agenda view events (filtered from baseDate)
-  const agendaStartMs = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate()).getTime() - 24 * 60 * 60 * 1000;
-  // Also keeps events that started earlier and are still going on (a week-long trip, a holiday)
-  const baseDayStartMs = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate()).getTime();
+  const todayKey = localDateKey(now);
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const baseYear = baseDate.getFullYear();
+  const baseMonth = baseDate.getMonth();
+  const baseDay = baseDate.getDate();
   const baseDateKey = localDateKey(baseDate);
-  const agendaEvents = filteredEvents
-    .filter((e) => {
-      if (e.calendarId === MEAL_PLANNER_CALENDAR_ID) {
-        return e.start >= baseDateKey;
-      }
-      if (e.calendarId === LOCAL_CALENDAR_ID && e.isAllDay) {
-        return e.start >= baseDateKey || (e.end ? e.end > baseDateKey : false);
-      }
-      return (
-        parseEventLocalDate(e.start, e.isAllDay).getTime() >= agendaStartMs ||
-        (e.end ? parseEventLocalDate(e.end, e.isAllDay).getTime() > baseDayStartMs : false)
-      );
-    })
-    .slice()
-    .sort((a, b) => {
-      const aTime = parseEventLocalDate(a.start, a.isAllDay).getTime();
-      const bTime = parseEventLocalDate(b.start, b.isAllDay).getTime();
-      if (aTime !== bTime) return aTime - bTime;
-      if (a.mealSlot && b.mealSlot) {
-        return MEAL_SLOT_ORDER[a.mealSlot] - MEAL_SLOT_ORDER[b.mealSlot];
-      }
-      if (!a.mealSlot && b.mealSlot) return -1;
-      if (a.mealSlot && !b.mealSlot) return 1;
-      return 0;
-    });
 
-  // Month View calculations
-  const startOfMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), 1);
-  const endOfMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 0);
+  // Month View scalars
+  const monthYear = currentMonth.getFullYear();
+  const monthIndex = currentMonth.getMonth();
+  const startOfMonth = useMemo(() => new Date(monthYear, monthIndex, 1), [monthYear, monthIndex]);
+  const endOfMonth = useMemo(() => new Date(monthYear, monthIndex + 1, 0), [monthYear, monthIndex]);
   const startDayOfWeek = (startOfMonth.getDay() - weekStartsOn + 7) % 7;
   const totalDaysInMonth = endOfMonth.getDate();
 
-  // 3-Day View calculations (baseDate + 0, +1, +2)
-  const threeDays = [0, 1, 2].map((offset) => {
-    const d = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + offset);
-    return {
-      date: d,
-      isToday: d.toDateString() === now.toDateString(),
-      events: filteredEvents.filter((e) => isEventOnDate(e, d)),
-    };
-  });
+  // Week range scalars
+  const weekStart = useMemo(
+    () => startOfWeek(new Date(baseYear, baseMonth, baseDay), weekStartsOn),
+    [baseYear, baseMonth, baseDay, weekStartsOn]
+  );
+  const weekEnd = useMemo(
+    () => new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + 6),
+    [weekStart]
+  );
 
-  // Week View calculations
-  const weekStart = startOfWeek(baseDate, weekStartsOn);
+  // View-gated memos so hidden calendar views do zero layout work
+  const agendaEvents = useMemo(() => {
+    if (view !== 'agenda') return [];
+    const baseDayStartMs = new Date(baseYear, baseMonth, baseDay).getTime();
+    const agendaStartMs = baseDayStartMs - 24 * 60 * 60 * 1000;
+    return filteredEvents
+      .filter((e) => {
+        if (e.calendarId === MEAL_PLANNER_CALENDAR_ID) {
+          return e.start >= baseDateKey;
+        }
+        if (e.calendarId === LOCAL_CALENDAR_ID && e.isAllDay) {
+          return e.start >= baseDateKey || (e.end ? e.end > baseDateKey : false);
+        }
+        return (
+          parseEventLocalDate(e.start, e.isAllDay).getTime() >= agendaStartMs ||
+          (e.end ? parseEventLocalDate(e.end, e.isAllDay).getTime() > baseDayStartMs : false)
+        );
+      })
+      .slice()
+      .sort((a, b) => {
+        const aTime = parseEventLocalDate(a.start, a.isAllDay).getTime();
+        const bTime = parseEventLocalDate(b.start, b.isAllDay).getTime();
+        if (aTime !== bTime) return aTime - bTime;
+        if (a.mealSlot && b.mealSlot) {
+          return MEAL_SLOT_ORDER[a.mealSlot] - MEAL_SLOT_ORDER[b.mealSlot];
+        }
+        if (!a.mealSlot && b.mealSlot) return -1;
+        if (a.mealSlot && !b.mealSlot) return 1;
+        return 0;
+      });
+  }, [view, filteredEvents, baseYear, baseMonth, baseDay, baseDateKey]);
 
-  const weekDays = [0, 1, 2, 3, 4, 5, 6].map((offset) => {
-    const d = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + offset);
-    return {
-      date: d,
-      isToday: d.toDateString() === now.toDateString(),
-      events: filteredEvents.filter((e) => isEventOnDate(e, d)),
-    };
-  });
+  const { threeDays, weekDays, monthDays } = useMemo(
+    () =>
+      computeCalendarGridViews({
+        view,
+        filteredEvents,
+        baseYear,
+        baseMonth,
+        baseDay,
+        weekStart,
+        weekEnd,
+        startOfMonth,
+        endOfMonth,
+        totalDaysInMonth,
+        monthYear,
+        monthIndex,
+      }),
+    [
+      view,
+      filteredEvents,
+      baseYear,
+      baseMonth,
+      baseDay,
+      weekStart,
+      weekEnd,
+      startOfMonth,
+      endOfMonth,
+      totalDaysInMonth,
+      monthYear,
+      monthIndex,
+    ]
+  );
 
   const selectedDayEvents = useMemo(
     () =>
@@ -875,10 +1076,15 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
         : [],
     [filteredEvents, selectedDetailDate]
   );
-  const weekEnd = weekDays[6].date;
 
-  const hasThreeDaysAllDay = threeDays.some((col) => col.events.some((e) => e.isAllDay));
-  const hasWeekAllDay = weekDays.some((col) => col.events.some((e) => e.isAllDay));
+  const hasThreeDaysAllDay = useMemo(
+    () => threeDays.some((col) => col.events.some((e) => e.isAllDay)),
+    [threeDays]
+  );
+  const hasWeekAllDay = useMemo(
+    () => weekDays.some((col) => col.events.some((e) => e.isAllDay)),
+    [weekDays]
+  );
 
   // Header Title
   const getHeaderTitle = () => {
@@ -886,8 +1092,8 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
       case 'agenda':
         return `Schedule • ${baseDate.toLocaleDateString([], { month: 'short', year: 'numeric' })}`;
       case '3day': {
-        const d1 = threeDays[0].date;
-        const d3 = threeDays[2].date;
+        const d1 = new Date(baseYear, baseMonth, baseDay);
+        const d3 = new Date(baseYear, baseMonth, baseDay + 2);
         if (d1.getMonth() === d3.getMonth()) {
           return `${d1.toLocaleDateString([], { month: 'short', day: 'numeric' })} – ${d3.getDate()}, ${d3.getFullYear()}`;
         }
@@ -1334,7 +1540,8 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
             hasAllDay={hasThreeDaysAllDay}
             timeGridRef={timeGridRef}
             isLight={isLight}
-            now={now}
+            todayKey={todayKey}
+            nowMinutes={nowMinutes}
             hour12={hour12}
             onSelectDay={setSelectedDetailDate}
           />
@@ -1348,12 +1555,13 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
             }
           >
             {threeDays.map((col, idx) => {
-              const sortedEvents = sortDayEvents(col.events);
+              const sortedEvents = col.events;
+              const isToday = col.dateKey === todayKey;
               return (
                 <div
                   key={idx}
                   className={`flex flex-col rounded-2xl border transition-all overflow-hidden ${
-                    col.isToday
+                    isToday
                       ? isLight
                         ? 'bg-blue-50/70 border-blue-400/80 shadow-xs ring-1 ring-blue-400/30'
                         : 'bg-blue-950/20 border-blue-500/60 shadow-md ring-1 ring-blue-500/20'
@@ -1366,7 +1574,7 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
                   <div
                     onClick={() => setSelectedDetailDate(col.date)}
                     className={`p-2.5 md:p-3 border-b flex items-center justify-between shrink-0 cursor-pointer ${
-                      col.isToday
+                      isToday
                         ? isLight
                           ? 'bg-blue-100/50 border-blue-200'
                           : 'bg-blue-950/40 border-blue-900/50'
@@ -1378,7 +1586,7 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
                     <div className="flex items-center gap-2 min-w-0">
                       <span
                         className={`w-7 h-7 md:w-8 md:h-8 rounded-full flex items-center justify-center text-xs md:text-sm font-black font-mono shrink-0 shadow-xs ${
-                          col.isToday
+                          isToday
                             ? 'bg-blue-600 text-white'
                             : isLight
                             ? 'bg-slate-300/80 text-slate-800'
@@ -1389,7 +1597,7 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
                       </span>
                       <div className="flex flex-col leading-tight min-w-0">
                         <span className={`text-xs md:text-sm font-black uppercase tracking-wider truncate ${
-                          col.isToday
+                          isToday
                             ? isLight ? 'text-blue-900' : 'text-blue-300'
                             : isLight ? 'text-slate-800' : 'text-gray-200'
                         }`}>
@@ -1403,7 +1611,7 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {col.isToday && (
+                      {isToday && (
                         <span className="text-[9px] md:text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30 uppercase tracking-wider hidden sm:inline">
                           Today
                         </span>
@@ -1504,7 +1712,8 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
             hasAllDay={hasWeekAllDay}
             timeGridRef={timeGridRef}
             isLight={isLight}
-            now={now}
+            todayKey={todayKey}
+            nowMinutes={nowMinutes}
             hour12={hour12}
             onSelectDay={setSelectedDetailDate}
           />
@@ -1512,12 +1721,13 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
           /* Weekly View Stacked Vertically for Narrow Portrait Tiles */
           <div className="grid grid-cols-1 gap-2 flex-1 min-h-0 overflow-y-auto overflow-x-hidden pr-0.5">
             {weekDays.map((col, idx) => {
-              const sortedEvents = sortDayEvents(col.events);
+              const sortedEvents = col.events;
+              const isToday = col.dateKey === todayKey;
               return (
                 <div
                   key={idx}
                   className={`flex flex-col rounded-xl border transition-all overflow-hidden shrink-0 ${
-                    col.isToday
+                    isToday
                       ? isLight
                         ? 'bg-blue-50/70 border-blue-400/80 shadow-xs ring-1 ring-blue-400/30'
                         : 'bg-blue-950/20 border-blue-500/60 shadow-md ring-1 ring-blue-500/20'
@@ -1529,7 +1739,7 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
                   <div
                     onClick={() => setSelectedDetailDate(col.date)}
                     className={`px-3 py-2 border-b flex items-center justify-between shrink-0 cursor-pointer ${
-                      col.isToday
+                      isToday
                         ? isLight
                           ? 'bg-blue-100/50 border-blue-200'
                           : 'bg-blue-950/40 border-blue-900/50'
@@ -1539,10 +1749,10 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
                     }`}
                   >
                     <div className="flex items-center gap-2">
-                      <span className={`text-[11px] font-black uppercase tracking-wider ${col.isToday ? 'text-blue-400' : isLight ? 'text-slate-600' : 'text-gray-400'}`}>
+                      <span className={`text-[11px] font-black uppercase tracking-wider ${isToday ? 'text-blue-400' : isLight ? 'text-slate-600' : 'text-gray-400'}`}>
                         {col.date.toLocaleDateString([], { weekday: 'short' })}
                       </span>
-                      <span className={`text-xs font-mono font-bold px-2 py-0.5 rounded-full ${col.isToday ? 'bg-blue-600 text-white' : isLight ? 'bg-white text-slate-800' : 'bg-gray-800 text-gray-200'}`}>
+                      <span className={`text-xs font-mono font-bold px-2 py-0.5 rounded-full ${isToday ? 'bg-blue-600 text-white' : isLight ? 'bg-white text-slate-800' : 'bg-gray-800 text-gray-200'}`}>
                         {col.date.toLocaleDateString([], { month: 'short', day: 'numeric' })}
                       </span>
                     </div>
@@ -1599,12 +1809,13 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
           >
           <div className={weekLayout.scrollHorizontally ? 'grid grid-cols-7 gap-1.5 min-w-[640px] h-full' : 'grid grid-cols-7 gap-1.5 flex-1 min-h-0 overflow-hidden'}>
             {weekDays.map((col, idx) => {
-              const sortedEvents = sortDayEvents(col.events);
+              const sortedEvents = col.events;
+              const isToday = col.dateKey === todayKey;
               return (
                 <div
                   key={idx}
                   className={`flex flex-col rounded-xl border transition-all overflow-hidden ${
-                    col.isToday
+                    isToday
                       ? isLight
                         ? 'bg-blue-50/70 border-blue-400/80 shadow-xs ring-1 ring-blue-400/30'
                         : 'bg-blue-950/20 border-blue-500/60 shadow-md ring-1 ring-blue-500/20'
@@ -1617,7 +1828,7 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
                   <div
                     onClick={() => setSelectedDetailDate(col.date)}
                     className={`p-1.5 border-b flex flex-col items-center justify-center shrink-0 cursor-pointer ${
-                      col.isToday
+                      isToday
                         ? isLight
                           ? 'bg-blue-100/50 border-blue-200'
                           : 'bg-blue-950/40 border-blue-900/50'
@@ -1627,7 +1838,7 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
                     }`}
                   >
                     <span className={`text-[10px] uppercase font-black tracking-wider ${
-                      col.isToday
+                      isToday
                         ? isLight ? 'text-blue-900' : 'text-blue-300'
                         : isLight ? 'text-slate-600' : 'text-gray-400'
                     }`}>
@@ -1635,7 +1846,7 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
                     </span>
                     <span
                       className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-mono font-bold mt-0.5 ${
-                        col.isToday
+                        isToday
                           ? 'bg-blue-600 text-white shadow-xs'
                           : isLight
                           ? 'text-slate-800'
@@ -1730,11 +1941,8 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
             ))}
 
             {/* Calendar Days */}
-            {Array.from({ length: totalDaysInMonth }).map((_, i) => {
-              const day = i + 1;
-              const dateObj = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), day);
-              const isToday = dateObj.toDateString() === now.toDateString();
-              const dayEvents = sortDayEvents(filteredEvents.filter((e) => isEventOnDate(e, dateObj)));
+            {monthDays.map(({ day, dateObj, dateKey, events: dayEvents }) => {
+              const isToday = dateKey === todayKey;
 
               return (
                 <div

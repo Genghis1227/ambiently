@@ -49,7 +49,7 @@ import { MovedWidgetToast } from './components/common/MovedWidgetToast';
 import { LayoutUndoToast } from './components/common/LayoutUndoToast';
 import { CanvasSwipePreviewPill } from './components/common/CanvasSwipePreviewPill';
 import { GlobalTimerAlarmOverlay } from './components/common/GlobalTimerAlarmOverlay';
-import { isCanvasPinLocked, isSettingsPinRequired } from './utils/pinValidation';
+import { hasActiveParentPin, isCanvasPinLocked, isSettingsPinRequired } from './utils/pinValidation';
 import { useCanvasSwipe } from './hooks/useCanvasSwipe';
 import { useDisplayOrientation } from './hooks/useDisplayOrientation';
 import {
@@ -78,6 +78,39 @@ import {
   resolveActiveCanvasSchedule,
   writeCanvasScheduleSnooze,
 } from './utils/canvasSchedule';
+import type { CanvasScheduleRule, DashboardTab, StickyNoteItem } from './types/dashboard';
+
+function readInitialNightWakeSnooze(): number | null {
+  try {
+    const stored = sessionStorage.getItem('ambiently_night_snooze');
+    if (stored) {
+      const val = parseInt(stored, 10);
+      return val > Date.now() ? val : null;
+    }
+  } catch {
+    // sessionStorage unavailable in some sandboxes
+  }
+  return null;
+}
+
+function useActiveCanvasTrashCount(
+  activeCanvasNotes: StickyNoteItem[],
+  deletedWidgetCount: number,
+  paused: boolean
+): number {
+  const hasUnarchivedExpiringNote = useMemo(
+    () => activeCanvasNotes.some((n) => !n.archivedAt && Boolean(n.expiresAt)),
+    [activeCanvasNotes]
+  );
+  const minuteClock = useSharedClock('minute', hasUnarchivedExpiringNote && !paused);
+  const minuteNowMs = minuteClock.getTime();
+  return useMemo(() => {
+    const expiredOrArchivedNotes = activeCanvasNotes.filter(
+      (n) => n.archivedAt || (n.expiresAt && new Date(n.expiresAt).getTime() <= minuteNowMs)
+    ).length;
+    return expiredOrArchivedNotes + deletedWidgetCount;
+  }, [activeCanvasNotes, minuteNowMs, deletedWidgetCount]);
+}
 
 const SettingsModal = lazy(() =>
   import('./components/settings/SettingsModal').then((m) => ({ default: m.SettingsModal }))
@@ -223,6 +256,101 @@ const CarouselRotationController = memo(function CarouselRotationController({
   ]);
 
   return null;
+});
+
+const CanvasScheduleController = memo<{
+  isInitialized: boolean;
+  visibleTabs: DashboardTab[];
+  visibleTabIds: string;
+  activeTabIdResolved: string;
+  canvasScheduleEnabled?: boolean;
+  followCanvasSchedule: boolean;
+  canvasSchedules?: CanvasScheduleRule[];
+  scheduleSnooze: { ruleId: string; untilMs: number } | null;
+  nightModeEnabled: boolean;
+  showIdleScreensaver: boolean;
+  isAnyOverlayOpen: boolean;
+  closeUnscopedOverlays: () => void;
+  activeScheduleRuleRef: React.MutableRefObject<CanvasScheduleRule | null>;
+}>(({
+  isInitialized,
+  visibleTabs,
+  visibleTabIds,
+  activeTabIdResolved,
+  canvasScheduleEnabled,
+  followCanvasSchedule,
+  canvasSchedules,
+  scheduleSnooze,
+  nightModeEnabled,
+  showIdleScreensaver,
+  isAnyOverlayOpen,
+  closeUnscopedOverlays,
+  activeScheduleRuleRef,
+}) => {
+  const scheduleActive = Boolean(
+    isInitialized && canvasScheduleEnabled && followCanvasSchedule && (canvasSchedules?.length ?? 0) > 0
+  );
+  const minuteClock = useSharedClock('minute', scheduleActive);
+  const visibleTabIdSet = useMemo(() => new Set(visibleTabs.map((t) => t.id)), [visibleTabs]);
+  const activeScheduleRule = useMemo(
+    () =>
+      resolveActiveCanvasSchedule({
+        now: minuteClock,
+        enabled: canvasScheduleEnabled,
+        followOnThisDisplay: followCanvasSchedule,
+        rules: canvasSchedules,
+        visibleTabIds: visibleTabIdSet,
+      }),
+    [minuteClock, canvasScheduleEnabled, followCanvasSchedule, canvasSchedules, visibleTabIdSet]
+  );
+
+  useEffect(() => {
+    activeScheduleRuleRef.current = activeScheduleRule;
+  }, [activeScheduleRule, activeScheduleRuleRef]);
+
+  const isScheduleSnoozed = Boolean(
+    activeScheduleRule &&
+      scheduleSnooze &&
+      scheduleSnooze.ruleId === activeScheduleRule.id &&
+      minuteClock.getTime() < scheduleSnooze.untilMs
+  );
+
+  useEffect(() => {
+    if (
+      !isInitialized ||
+      !activeScheduleRule ||
+      isScheduleSnoozed ||
+      nightModeEnabled ||
+      showIdleScreensaver ||
+      isAnyOverlayOpen
+    ) {
+      return;
+    }
+    if (activeTabIdResolved !== activeScheduleRule.tabId) {
+      closeUnscopedOverlays();
+      useDashboardStore.getState().rotateToTab(activeScheduleRule.tabId);
+    }
+  }, [
+    isInitialized,
+    activeScheduleRule,
+    isScheduleSnoozed,
+    nightModeEnabled,
+    showIdleScreensaver,
+    isAnyOverlayOpen,
+    activeTabIdResolved,
+    closeUnscopedOverlays,
+  ]);
+
+  return (
+    <CarouselRotationController
+      visibleTabIds={visibleTabIds}
+      activeTabIdResolved={activeTabIdResolved}
+      isAnyOverlayOpen={isAnyOverlayOpen}
+      showIdleScreensaver={showIdleScreensaver}
+      isSchedulePinned={Boolean(activeScheduleRule && !isScheduleSnoozed)}
+      onCloseUnscopedOverlays={closeUnscopedOverlays}
+    />
+  );
 });
 
 export function App() {
@@ -455,39 +583,10 @@ export function App() {
   const activeTab = visibleTabs.find((t) => t.id === activeTabId) || homeTab;
   const activeTabIdResolved = activeTab?.id || 'tab-corkboard';
 
-  const minuteClock = useSharedClock('minute', true);
   const [scheduleSnooze, setScheduleSnooze] = useState<{ ruleId: string; untilMs: number } | null>(
     readCanvasScheduleSnooze
   );
-  const visibleTabIdSet = useMemo(() => new Set(visibleTabs.map((t) => t.id)), [visibleTabs]);
-  const activeScheduleRule = useMemo(
-    () =>
-      resolveActiveCanvasSchedule({
-        now: minuteClock,
-        enabled: settings.canvasScheduleEnabled,
-        followOnThisDisplay: roomPrefs.followCanvasSchedule,
-        rules: settings.canvasSchedules,
-        visibleTabIds: visibleTabIdSet,
-      }),
-    [
-      minuteClock,
-      settings.canvasScheduleEnabled,
-      roomPrefs.followCanvasSchedule,
-      settings.canvasSchedules,
-      visibleTabIdSet,
-    ]
-  );
-  const activeScheduleRuleRef = useRef(activeScheduleRule);
-  useEffect(() => {
-    activeScheduleRuleRef.current = activeScheduleRule;
-  }, [activeScheduleRule]);
-
-  const isScheduleSnoozed = Boolean(
-    activeScheduleRule &&
-      scheduleSnooze &&
-      scheduleSnooze.ruleId === activeScheduleRule.id &&
-      minuteClock.getTime() < scheduleSnooze.untilMs
-  );
+  const activeScheduleRuleRef = useRef<CanvasScheduleRule | null>(null);
 
   const hasAppliedInitialRoomHomeRef = useRef(false);
   useEffect(() => {
@@ -544,6 +643,40 @@ export function App() {
     [closeUnscopedOverlays, setActiveTabId]
   );
 
+  const handleAuthorizeSettingsAction = useCallback(
+    (onAuthorized: () => void, challengePrompt?: { title?: string; subtitle?: string }) => {
+      if (isSettingsPinRequired(useDashboardStore.getState().settings)) {
+        pendingPinCallbackRef.current = onAuthorized;
+        setPinChallenge({
+          action: 'authorize_callback',
+          title: challengePrompt?.title || 'Kiosk Settings Locked',
+          subtitle:
+            challengePrompt?.subtitle ||
+            'Enter parent PIN to access settings & controls',
+        });
+        return;
+      }
+      onAuthorized();
+    },
+    []
+  );
+
+  const handleAuthorizePinAction = useCallback(
+    (onAuthorized: () => void, challengePrompt?: { title?: string; subtitle?: string }) => {
+      if (hasActiveParentPin(useDashboardStore.getState().settings)) {
+        pendingPinCallbackRef.current = onAuthorized;
+        setPinChallenge({
+          action: 'authorize_callback',
+          title: challengePrompt?.title || 'Parent PIN Required',
+          subtitle: challengePrompt?.subtitle || 'Enter parent PIN to continue',
+        });
+        return;
+      }
+      onAuthorized();
+    },
+    []
+  );
+
   // Keyboard shortcuts:
   // '\' (backslash) to toggle toolbar visibility
   // '1'-'9' and '0' (for 10) to switch between canvases
@@ -591,7 +724,12 @@ export function App() {
 
       if (e.key === '\\') {
         e.preventDefault();
-        toggleDockHidden();
+        handleAuthorizeSettingsAction(
+          () => {
+            void toggleDockHidden();
+          },
+          { subtitle: 'Enter parent PIN to show or hide the navigation toolbar' }
+        );
         return;
       }
 
@@ -607,6 +745,7 @@ export function App() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
+    handleAuthorizeSettingsAction,
     toggleDockHidden,
     visibleTabs,
     handleSelectTab,
@@ -651,7 +790,15 @@ export function App() {
       if (!isHttp) return;
 
       // Allow internal same-origin routes without target="_blank"
-      if (typeof window !== 'undefined' && href.startsWith(window.location.origin) && !anchor.target) {
+      let isSameOrigin = false;
+      if (typeof window !== 'undefined') {
+        try {
+          isSameOrigin = new URL(href, window.location.href).origin === window.location.origin;
+        } catch {
+          isSameOrigin = false;
+        }
+      }
+      if (isSameOrigin && !anchor.target) {
         return;
       }
 
@@ -697,10 +844,26 @@ export function App() {
       });
       setIsFullscreen(true);
     } else if (document.exitFullscreen) {
+      const currentSettings = useDashboardStore.getState().settings;
+      if (hasActiveParentPin(currentSettings) && currentSettings.lockFullscreenKiosk) {
+        handleAuthorizePinAction(
+          () => {
+            if (document.fullscreenElement && document.exitFullscreen) {
+              document.exitFullscreen().catch(() => {});
+            }
+            setIsFullscreen(false);
+          },
+          {
+            title: 'Fullscreen Kiosk Locked',
+            subtitle: 'Enter parent PIN to exit fullscreen mode',
+          }
+        );
+        return;
+      }
       document.exitFullscreen().catch(() => {});
       setIsFullscreen(false);
     }
-  }, []);
+  }, [handleAuthorizePinAction]);
 
   const handleOpenSettings = useCallback(() => {
     if (isSettingsLocked) {
@@ -738,24 +901,6 @@ export function App() {
     }
     setIsPlexPairingModalOpen(true);
   }, [isSettingsLocked]);
-
-  const handleAuthorizeSettingsAction = useCallback(
-    (onAuthorized: () => void, challengePrompt?: { title?: string; subtitle?: string }) => {
-      if (isSettingsPinRequired(useDashboardStore.getState().settings)) {
-        pendingPinCallbackRef.current = onAuthorized;
-        setPinChallenge({
-          action: 'authorize_callback',
-          title: challengePrompt?.title || 'Kiosk Settings Locked',
-          subtitle:
-            challengePrompt?.subtitle ||
-            'Enter parent PIN to access settings & controls',
-        });
-        return;
-      }
-      onAuthorized();
-    },
-    []
-  );
 
   // Does what the PIN pad was opened for, once the PIN is entered or removed
   const finishPinChallenge = () => {
@@ -817,86 +962,84 @@ export function App() {
   }, [settings.wakeLockEnabled]);
 
   // Track temporary night-mode wake snooze until timestamp (in milliseconds)
-  const [nightWakeSnoozeUntil, setNightWakeSnoozeUntil] = useState<number | null>(() => {
+  // Smart Night Mode Wake-up Snooze State (Ref-backed so pointer taps never re-render App root)
+  const nightWakeSnoozeUntilRef = useRef<number | null>(readInitialNightWakeSnooze());
+
+  const [dismissedUntilMorning, setDismissedUntilMorning] = useState(false);
+  const wakeTimeoutMin = settings.nightModeWakeTimeoutMin ?? 2;
+
+  const setNightWakeSnooze = useCallback((snoozeUntil: number | null) => {
+    nightWakeSnoozeUntilRef.current = snoozeUntil;
     try {
-      const stored = sessionStorage.getItem('ambiently_night_snooze');
-      if (stored) {
-        const val = parseInt(stored, 10);
-        return val > Date.now() ? val : null;
+      if (snoozeUntil === null) {
+        sessionStorage.removeItem('ambiently_night_snooze');
+      } else {
+        sessionStorage.setItem('ambiently_night_snooze', String(snoozeUntil));
       }
     } catch {
       // sessionStorage unavailable in some sandboxes
     }
-    return null;
-  });
-
-  const [dismissedUntilMorning, setDismissedUntilMorning] = useState(false);
-  const wakeTimeoutMin = settings.nightModeWakeTimeoutMin ?? 2;
+  }, []);
 
   // Called when user taps to wake from Night Mode
   const handleWakeFromNightMode = useCallback(() => {
     setIsIdleScreensaverActive(false);
     if (wakeTimeoutMin === 0) {
       setDismissedUntilMorning(true);
-      setNightWakeSnoozeUntil(null);
-      try {
-        sessionStorage.removeItem('ambiently_night_snooze');
-      } catch {}
+      setNightWakeSnooze(null);
     } else {
       const snoozeUntil = Date.now() + wakeTimeoutMin * 60 * 1000;
-      setNightWakeSnoozeUntil(snoozeUntil);
-      try {
-        sessionStorage.setItem('ambiently_night_snooze', String(snoozeUntil));
-      } catch {}
+      setNightWakeSnooze(snoozeUntil);
     }
     void setNightModeActive(false);
-  }, [wakeTimeoutMin, setNightModeActive]);
+  }, [wakeTimeoutMin, setNightModeActive, setNightWakeSnooze]);
 
   const handleToggleNightMode = useCallback(() => {
     setIsIdleScreensaverActive(false);
     if (settings.nightModeEnabled) {
       setDismissedUntilMorning(true);
-      setNightWakeSnoozeUntil(null);
-      try {
-        sessionStorage.removeItem('ambiently_night_snooze');
-      } catch {}
+      setNightWakeSnooze(null);
       void setNightModeActive(false);
     } else {
       setDismissedUntilMorning(false);
-      setNightWakeSnoozeUntil(null);
-      try {
-        sessionStorage.removeItem('ambiently_night_snooze');
-      } catch {}
+      setNightWakeSnooze(null);
       void setNightModeActive(true);
     }
-  }, [settings.nightModeEnabled, setNightModeActive]);
+  }, [settings.nightModeEnabled, setNightModeActive, setNightWakeSnooze]);
 
   const handleCloseAddWidget = useCallback(() => setIsAddWidgetOpen(false), []);
   const handleCloseCreateCanvas = useCallback(() => setIsCreateCanvasOpen(false), []);
 
   // Extend snooze on user touch/keyboard/pointer activity if currently in a night-wake snooze
   useEffect(() => {
-    if (!nightWakeSnoozeUntil || wakeTimeoutMin === 0) return;
+    if (wakeTimeoutMin === 0) return;
+    let lastStoragePersistAt = 0;
 
     const extendSnooze = () => {
+      const current = nightWakeSnoozeUntilRef.current;
+      if (!current || Date.now() >= current) return;
       const newSnooze = Date.now() + wakeTimeoutMin * 60 * 1000;
-      setNightWakeSnoozeUntil(newSnooze);
-      try {
-        sessionStorage.setItem('ambiently_night_snooze', String(newSnooze));
-      } catch {}
+      nightWakeSnoozeUntilRef.current = newSnooze;
+      const now = Date.now();
+      if (now - lastStoragePersistAt >= 10_000) {
+        lastStoragePersistAt = now;
+        try {
+          sessionStorage.setItem('ambiently_night_snooze', String(newSnooze));
+        } catch {}
+      }
     };
 
-    const events = ['mousedown', 'pointerdown', 'touchstart', 'keydown'];
+    const events = ['pointerdown', 'touchstart', 'keydown'];
     events.forEach((evt) => window.addEventListener(evt, extendSnooze, { passive: true }));
     return () => {
       events.forEach((evt) => window.removeEventListener(evt, extendSnooze));
     };
-  }, [nightWakeSnoozeUntil, wakeTimeoutMin]);
+  }, [wakeTimeoutMin]);
 
   const wasInNightWindow = useRef<boolean | null>(null);
   const prevNightModeEnabled = useRef<boolean>(settings.nightModeEnabled);
 
-  // Smart Scheduled Night Mode Evaluator (runs once settings have loaded and every 5 seconds)
+  // Smart Scheduled Night Mode Evaluator (runs once settings have loaded and every 30 seconds)
   useEffect(() => {
     const justDisabledManually =
       prevNightModeEnabled.current === true && !settings.nightModeEnabled;
@@ -906,10 +1049,7 @@ export function App() {
 
     if (justEnabledManually) {
       setDismissedUntilMorning(false);
-      setNightWakeSnoozeUntil(null);
-      try {
-        sessionStorage.removeItem('ambiently_night_snooze');
-      } catch {}
+      setNightWakeSnooze(null);
     }
 
     // Wait for saved settings before evaluating the Night Mode schedule.
@@ -923,7 +1063,8 @@ export function App() {
       wasInNightWindow.current = inWindow;
 
       if (inWindow) {
-        const isSnoozed = Boolean(nightWakeSnoozeUntil && Date.now() < nightWakeSnoozeUntil);
+        const snoozeUntil = nightWakeSnoozeUntilRef.current;
+        const isSnoozed = Boolean(snoozeUntil && Date.now() < snoozeUntil);
 
         if (manualDisableOverride && !isSnoozed && !dismissedUntilMorning) {
           setDismissedUntilMorning(true);
@@ -937,11 +1078,8 @@ export function App() {
 
         // Auto-engage Night Mode if not already active
         if (!settings.nightModeEnabled) {
-          if (nightWakeSnoozeUntil && Date.now() >= nightWakeSnoozeUntil) {
-            setNightWakeSnoozeUntil(null);
-            try {
-              sessionStorage.removeItem('ambiently_night_snooze');
-            } catch {}
+          if (snoozeUntil && Date.now() >= snoozeUntil) {
+            setNightWakeSnooze(null);
           }
           void setNightModeActive(true);
         }
@@ -950,11 +1088,8 @@ export function App() {
         if (dismissedUntilMorning) {
           setDismissedUntilMorning(false);
         }
-        if (nightWakeSnoozeUntil) {
-          setNightWakeSnoozeUntil(null);
-          try {
-            sessionStorage.removeItem('ambiently_night_snooze');
-          } catch {}
+        if (nightWakeSnoozeUntilRef.current) {
+          setNightWakeSnooze(null);
         }
         // End night mode only as the window closes (or on load), so it can still be switched on
         // by hand during the day
@@ -973,9 +1108,9 @@ export function App() {
     settings.nightModeStart,
     settings.nightModeEnd,
     settings.nightModeEnabled,
-    nightWakeSnoozeUntil,
     dismissedUntilMorning,
     setNightModeActive,
+    setNightWakeSnooze,
   ]);
 
   // Scheduled background photo library rescan (24h default, pauses in Night Mode & hidden tabs)
@@ -1382,42 +1517,11 @@ export function App() {
     [notes, activeTabIdResolved]
   );
 
-  const minuteNowMs = minuteClock.getTime();
-  const noteTrashCount = useMemo(
-    () =>
-      activeCanvasNotes.filter(
-        (n) => n.archivedAt || (n.expiresAt && new Date(n.expiresAt).getTime() <= minuteNowMs)
-      ).length,
-    [activeCanvasNotes, minuteNowMs]
+  const trashCount = useActiveCanvasTrashCount(
+    activeCanvasNotes,
+    deletedWidgetCount,
+    settings.nightModeEnabled
   );
-
-  // Enforce active time-of-day canvas schedule when not snoozed or covered by Night Mode / Screensaver / Modal
-  useEffect(() => {
-    if (
-      !isInitialized ||
-      !activeScheduleRule ||
-      isScheduleSnoozed ||
-      settings.nightModeEnabled ||
-      showIdleScreensaver ||
-      isAnyOverlayOpen
-    ) {
-      return;
-    }
-    if (activeTabIdResolved !== activeScheduleRule.tabId) {
-      closeUnscopedOverlays();
-      useDashboardStore.getState().rotateToTab(activeScheduleRule.tabId);
-    }
-  }, [
-    isInitialized,
-    activeScheduleRule,
-    isScheduleSnoozed,
-    settings.nightModeEnabled,
-    showIdleScreensaver,
-    isAnyOverlayOpen,
-    activeTabIdResolved,
-    closeUnscopedOverlays,
-  ]);
-  const trashCount = noteTrashCount + deletedWidgetCount;
 
   if (!isInitialized) {
     return (
@@ -1450,6 +1554,7 @@ export function App() {
             onToggleDesktopView={handleEnterDesktopMode}
             onOpenSettings={handleOpenSettings}
             onAuthorizeSettings={handleAuthorizeSettingsAction}
+            onAuthorizePinAction={handleAuthorizePinAction}
             onSwipePointerDown={handleCanvasSwipePointerDown}
             transitionClass={swipeTransitionClass}
           />
@@ -1623,6 +1728,7 @@ export function App() {
             onUpdateWidget={updateWidget}
             onUpdateTab={updateTab}
             onAuthorizeSettings={handleAuthorizeSettingsAction}
+            onAuthorizePinAction={handleAuthorizePinAction}
             snapToGrid={settings.snapToGrid}
             isCanvasLocked={displayedIsCanvasLocked}
           />
@@ -1657,10 +1763,33 @@ export function App() {
           canUndoOrganize={canUndoActiveTabLayout}
           onToggleMobileCompanion={isMobileViewport ? handleEnterMobileCompanion : undefined}
           isDockHidden={settings.isDockHidden}
-          onToggleDockHidden={toggleDockHidden}
+          onToggleDockHidden={() =>
+            handleAuthorizeSettingsAction(
+              () => {
+                void toggleDockHidden();
+              },
+              { subtitle: 'Enter parent PIN to show or hide the navigation toolbar' }
+            )
+          }
           isNightMode={settings.nightModeEnabled}
         />
       )}
+
+      <CanvasScheduleController
+        isInitialized={isInitialized}
+        visibleTabs={visibleTabs}
+        visibleTabIds={visibleTabIds}
+        activeTabIdResolved={activeTabIdResolved}
+        canvasScheduleEnabled={settings.canvasScheduleEnabled}
+        followCanvasSchedule={roomPrefs.followCanvasSchedule}
+        canvasSchedules={settings.canvasSchedules}
+        scheduleSnooze={scheduleSnooze}
+        nightModeEnabled={settings.nightModeEnabled}
+        showIdleScreensaver={showIdleScreensaver}
+        isAnyOverlayOpen={isAnyOverlayOpen}
+        closeUnscopedOverlays={closeUnscopedOverlays}
+        activeScheduleRuleRef={activeScheduleRuleRef}
+      />
 
       {/* Idle Photo / Canvas Screensaver Mode (yields automatically to Night Mode, dialogs & alarms) */}
       {showIdleScreensaver && (
@@ -1812,15 +1941,6 @@ export function App() {
           }}
         />
       )}
-
-      <CarouselRotationController
-        visibleTabIds={visibleTabIds}
-        activeTabIdResolved={activeTabIdResolved}
-        isAnyOverlayOpen={isAnyOverlayOpen}
-        showIdleScreensaver={showIdleScreensaver}
-        isSchedulePinned={Boolean(activeScheduleRule && !isScheduleSnoozed)}
-        onCloseUnscopedOverlays={closeUnscopedOverlays}
-      />
 
       <Suspense fallback={null}>
         {/* Household sharing, opened from the dock's quick menu */}

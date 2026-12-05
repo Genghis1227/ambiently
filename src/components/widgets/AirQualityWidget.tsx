@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { MapPin, RefreshCw, Sun, Wind, Leaf, WifiOff } from 'lucide-react';
 import {
   classifyPollenLevel,
@@ -81,19 +81,40 @@ export const AirQualityWidget: React.FC<AirQualityWidgetProps> = ({
 
   const { shouldPauseAnimations } = useDisplayActivity();
   const nightActive = useDashboardStore((s) => Boolean(s.settings?.nightModeEnabled));
+  const isPaused = shouldPauseAnimations || nightActive;
+  const isPausedRef = useRef(isPaused);
+  const wasPausedRef = useRef(isPaused);
+  const lastFetchAtRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isPausedRef.current = isPaused;
+  }, [isPaused]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const loadAirQuality = useCallback(
     async (forceRefresh: boolean = false) => {
+      lastFetchAtRef.current = Date.now();
       setLoading(true);
       setError(null);
       try {
         const res = await fetchAirQualityData(latitude, longitude, locationName, forceRefresh);
+        if (!isMountedRef.current) return;
         setData(res.data);
         setIsStaleCache(res.isStaleCache);
       } catch (err) {
+        if (!isMountedRef.current) return;
         setError(err instanceof Error ? err.message : 'Unable to fetch air quality');
       } finally {
-        setLoading(false);
+        if (isMountedRef.current) {
+          setLoading(false);
+        }
       }
     },
     [latitude, longitude, locationName]
@@ -103,11 +124,21 @@ export const AirQualityWidget: React.FC<AirQualityWidgetProps> = ({
     void loadAirQuality(false);
     const intervalMs = Math.max(15, refreshIntervalMin) * 60 * 1000;
     const id = window.setInterval(() => {
-      if (shouldPauseAnimations || nightActive) return;
+      if (isPausedRef.current || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
+        return;
+      }
       void loadAirQuality(false);
     }, intervalMs);
     return () => window.clearInterval(id);
-  }, [loadAirQuality, refreshIntervalMin, shouldPauseAnimations, nightActive]);
+  }, [loadAirQuality, refreshIntervalMin]);
+
+  useEffect(() => {
+    const intervalMs = Math.max(15, refreshIntervalMin) * 60 * 1000;
+    if (wasPausedRef.current && !isPaused && Date.now() - lastFetchAtRef.current >= intervalMs) {
+      void loadAirQuality(false);
+    }
+    wasPausedRef.current = isPaused;
+  }, [isPaused, refreshIntervalMin, loadAirQuality]);
 
   const stickerShadow = transparentBg && !isLight ? 'drop-shadow-[0_2px_8px_rgba(0,0,0,0.85)]' : '';
   const pillBoxClass = transparentBg

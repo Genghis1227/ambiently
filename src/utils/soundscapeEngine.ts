@@ -253,16 +253,46 @@ interface ChannelGraph {
   sources: AudioScheduledSourceNode[];
 }
 
+interface LoopBufferSet {
+  pink: AudioBuffer;
+  brown: AudioBuffer;
+  crackle: AudioBuffer;
+}
+
+const CHANNEL_SCALES: Record<SoundscapeChannelId, number> = {
+  rain: 0.42,
+  fireplace: 0.55,
+  brown_noise: 0.52,
+  ocean: 0.55,
+  forest_wind: 0.58,
+};
+
 export class SoundscapeAudioController {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private buffers: LoopBufferSet | null = null;
   private channelGraphs: Partial<Record<SoundscapeChannelId, ChannelGraph>> = {};
+  private channelStopTimers: Partial<Record<SoundscapeChannelId, number>> = {};
   private fadeTimerId: number | null = null;
 
   private clearFadeTimer(): void {
     if (this.fadeTimerId !== null && typeof window !== 'undefined') {
       window.clearTimeout(this.fadeTimerId);
       this.fadeTimerId = null;
+    }
+  }
+
+  private clearChannelStopTimer(id: SoundscapeChannelId): void {
+    const timer = this.channelStopTimers[id];
+    if (timer !== undefined && typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+    }
+    delete this.channelStopTimers[id];
+  }
+
+  private clearAllChannelStopTimers(): void {
+    for (const ch of SOUNDSCAPE_CHANNELS) {
+      this.clearChannelStopTimer(ch.id);
     }
   }
 
@@ -273,7 +303,7 @@ export class SoundscapeAudioController {
     return buffer;
   }
 
-  private ensureGraph(channels: SoundscapeChannelLevels, masterVolume: number): boolean {
+  private ensureContext(masterVolume: number): boolean {
     const AudioCtx = getAudioContextConstructor();
     if (!AudioCtx) return false;
 
@@ -289,21 +319,60 @@ export class SoundscapeAudioController {
       master.gain.setValueAtTime(0.0001, ctx.currentTime);
       master.connect(ctx.destination);
       this.masterGain = master;
-
-      const pinkBuf = this.createLoopBuffer(ctx, 4.0, 'pink', 0x13572468);
-      const brownBuf = this.createLoopBuffer(ctx, 4.5, 'brown', 0x24681357);
-      const crackleBuf = this.createLoopBuffer(ctx, 5.0, 'crackle', 0x9e3779b9);
-
-      const startLooped = (buffer: AudioBuffer, playbackRate = 1): AudioBufferSourceNode => {
-        const src = ctx.createBufferSource();
-        src.buffer = buffer;
-        src.loop = true;
-        src.playbackRate.value = playbackRate;
-        src.start();
-        return src;
+      this.buffers = {
+        pink: this.createLoopBuffer(ctx, 4.0, 'pink', 0x13572468),
+        brown: this.createLoopBuffer(ctx, 4.5, 'brown', 0x24681357),
+        crackle: this.createLoopBuffer(ctx, 5.0, 'crackle', 0x9e3779b9),
       };
 
-      // 1. Rain: overhead rainfall body + crisp droplet shelf
+      const targetMaster = (masterVolume / 100) * 0.9;
+      master.gain.setTargetAtTime(Math.max(0.0001, targetMaster), ctx.currentTime, 0.12);
+    }
+
+    return true;
+  }
+
+  private teardownChannelGraph(id: SoundscapeChannelId): void {
+    this.clearChannelStopTimer(id);
+    const graph = this.channelGraphs[id];
+    if (!graph) return;
+    delete this.channelGraphs[id];
+    for (const src of graph.sources) {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // Ignore already-stopped audio sources
+      }
+    }
+    try {
+      graph.gain.disconnect();
+    } catch {
+      // Ignore already-disconnected gain nodes
+    }
+  }
+
+  private ensureChannelGraph(id: SoundscapeChannelId, initialGainValue: number): ChannelGraph | null {
+    const existing = this.channelGraphs[id];
+    if (existing) return existing;
+    if (!this.ctx || this.ctx.state === 'closed' || !this.masterGain || !this.buffers) {
+      return null;
+    }
+
+    const ctx = this.ctx;
+    const master = this.masterGain;
+    const { pink: pinkBuf, brown: brownBuf, crackle: crackleBuf } = this.buffers;
+
+    const startLooped = (buffer: AudioBuffer, playbackRate = 1): AudioBufferSourceNode => {
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.loop = true;
+      src.playbackRate.value = playbackRate;
+      src.start();
+      return src;
+    };
+
+    if (id === 'rain') {
       const rainSrc = startLooped(pinkBuf, 1.0);
       const rainLowpass = ctx.createBiquadFilter();
       rainLowpass.type = 'lowpass';
@@ -313,14 +382,16 @@ export class SoundscapeAudioController {
       rainShelf.frequency.value = 3200;
       rainShelf.gain.value = -4;
       const rainGain = ctx.createGain();
-      rainGain.gain.value = (channels.rain / 100) * 0.42;
+      rainGain.gain.value = initialGainValue;
       rainSrc.connect(rainLowpass);
       rainLowpass.connect(rainShelf);
       rainShelf.connect(rainGain);
       rainGain.connect(master);
       this.channelGraphs.rain = { gain: rainGain, sources: [rainSrc] };
+      return this.channelGraphs.rain;
+    }
 
-      // 2. Fireplace: deep hearth rumble + filtered firewood crackle
+    if (id === 'fireplace') {
       const hearthSrc = startLooped(brownBuf, 0.85);
       const hearthLowpass = ctx.createBiquadFilter();
       hearthLowpass.type = 'lowpass';
@@ -337,7 +408,7 @@ export class SoundscapeAudioController {
       crackleMix.gain.value = 0.85;
 
       const fireGain = ctx.createGain();
-      fireGain.gain.value = (channels.fireplace / 100) * 0.55;
+      fireGain.gain.value = initialGainValue;
       hearthSrc.connect(hearthLowpass);
       hearthLowpass.connect(hearthMix);
       hearthMix.connect(fireGain);
@@ -346,20 +417,24 @@ export class SoundscapeAudioController {
       crackleMix.connect(fireGain);
       fireGain.connect(master);
       this.channelGraphs.fireplace = { gain: fireGain, sources: [hearthSrc, crackleSrc] };
+      return this.channelGraphs.fireplace;
+    }
 
-      // 3. Brown Noise: warm acoustic blanket
+    if (id === 'brown_noise') {
       const brownSrc = startLooped(brownBuf, 1.0);
       const brownLowpass = ctx.createBiquadFilter();
       brownLowpass.type = 'lowpass';
       brownLowpass.frequency.value = 360;
       const brownGain = ctx.createGain();
-      brownGain.gain.value = (channels.brown_noise / 100) * 0.52;
+      brownGain.gain.value = initialGainValue;
       brownSrc.connect(brownLowpass);
       brownLowpass.connect(brownGain);
       brownGain.connect(master);
       this.channelGraphs.brown_noise = { gain: brownGain, sources: [brownSrc] };
+      return this.channelGraphs.brown_noise;
+    }
 
-      // 4. Ocean Waves: LFO-modulated lowpassed surf swell
+    if (id === 'ocean') {
       const oceanSrc = startLooped(pinkBuf, 0.78);
       const oceanFilter = ctx.createBiquadFilter();
       oceanFilter.type = 'lowpass';
@@ -383,65 +458,61 @@ export class SoundscapeAudioController {
       oceanFilterLfoGain.connect(oceanFilter.frequency);
 
       const oceanGain = ctx.createGain();
-      oceanGain.gain.value = (channels.ocean / 100) * 0.55;
+      oceanGain.gain.value = initialGainValue;
       oceanSrc.connect(oceanFilter);
       oceanFilter.connect(oceanSwell);
       oceanSwell.connect(oceanGain);
       oceanGain.connect(master);
       this.channelGraphs.ocean = { gain: oceanGain, sources: [oceanSrc, oceanLfo] };
-
-      // 5. Forest Wind: dual slow-sweeping resonant bandpass canopy air
-      const windSrc = startLooped(pinkBuf, 0.92);
-      const windBandA = ctx.createBiquadFilter();
-      windBandA.type = 'bandpass';
-      windBandA.frequency.value = 420;
-      windBandA.Q.value = 2.4;
-
-      const windBandB = ctx.createBiquadFilter();
-      windBandB.type = 'bandpass';
-      windBandB.frequency.value = 690;
-      windBandB.Q.value = 2.8;
-
-      const windLfoA = ctx.createOscillator();
-      windLfoA.type = 'sine';
-      windLfoA.frequency.value = 0.08;
-      const windLfoAGain = ctx.createGain();
-      windLfoAGain.gain.value = 160;
-      windLfoA.connect(windLfoAGain);
-      windLfoAGain.connect(windBandA.frequency);
-      windLfoA.start();
-
-      const windLfoB = ctx.createOscillator();
-      windLfoB.type = 'sine';
-      windLfoB.frequency.value = 0.13;
-      const windLfoBGain = ctx.createGain();
-      windLfoBGain.gain.value = 210;
-      windLfoB.connect(windLfoBGain);
-      windLfoBGain.connect(windBandB.frequency);
-      windLfoB.start();
-
-      const windGain = ctx.createGain();
-      windGain.gain.value = (channels.forest_wind / 100) * 0.58;
-      windSrc.connect(windBandA);
-      windSrc.connect(windBandB);
-      windBandA.connect(windGain);
-      windBandB.connect(windGain);
-      windGain.connect(master);
-      this.channelGraphs.forest_wind = {
-        gain: windGain,
-        sources: [windSrc, windLfoA, windLfoB],
-      };
-
-      const targetMaster = (masterVolume / 100) * 0.9;
-      master.gain.setTargetAtTime(Math.max(0.0001, targetMaster), ctx.currentTime, 0.12);
+      return this.channelGraphs.ocean;
     }
 
-    return true;
+    const windSrc = startLooped(pinkBuf, 0.92);
+    const windBandA = ctx.createBiquadFilter();
+    windBandA.type = 'bandpass';
+    windBandA.frequency.value = 420;
+    windBandA.Q.value = 2.4;
+
+    const windBandB = ctx.createBiquadFilter();
+    windBandB.type = 'bandpass';
+    windBandB.frequency.value = 690;
+    windBandB.Q.value = 2.8;
+
+    const windLfoA = ctx.createOscillator();
+    windLfoA.type = 'sine';
+    windLfoA.frequency.value = 0.08;
+    const windLfoAGain = ctx.createGain();
+    windLfoAGain.gain.value = 160;
+    windLfoA.connect(windLfoAGain);
+    windLfoAGain.connect(windBandA.frequency);
+    windLfoA.start();
+
+    const windLfoB = ctx.createOscillator();
+    windLfoB.type = 'sine';
+    windLfoB.frequency.value = 0.13;
+    const windLfoBGain = ctx.createGain();
+    windLfoBGain.gain.value = 210;
+    windLfoB.connect(windLfoBGain);
+    windLfoBGain.connect(windBandB.frequency);
+    windLfoB.start();
+
+    const windGain = ctx.createGain();
+    windGain.gain.value = initialGainValue;
+    windSrc.connect(windBandA);
+    windSrc.connect(windBandB);
+    windBandA.connect(windGain);
+    windBandB.connect(windGain);
+    windGain.connect(master);
+    this.channelGraphs.forest_wind = {
+      gain: windGain,
+      sources: [windSrc, windLfoA, windLfoB],
+    };
+    return this.channelGraphs.forest_wind;
   }
 
   public start(channels: SoundscapeChannelLevels, masterVolume: number): boolean {
     this.clearFadeTimer();
-    const ok = this.ensureGraph(channels, masterVolume);
+    const ok = this.ensureContext(masterVolume);
     if (!ok || !this.ctx || !this.masterGain) return false;
 
     if (this.ctx.state === 'suspended') {
@@ -455,19 +526,27 @@ export class SoundscapeAudioController {
     if (!this.ctx || this.ctx.state === 'closed' || !this.masterGain) return;
     const now = this.ctx.currentTime;
 
-    const scales: Record<SoundscapeChannelId, number> = {
-      rain: 0.42,
-      fireplace: 0.55,
-      brown_noise: 0.52,
-      ocean: 0.55,
-      forest_wind: 0.58,
-    };
-
     for (const ch of SOUNDSCAPE_CHANNELS) {
-      const graph = this.channelGraphs[ch.id];
-      if (graph) {
-        const target = Math.max(0, (channels[ch.id] / 100) * scales[ch.id]);
-        graph.gain.gain.setTargetAtTime(target, now, 0.06);
+      const level = channels[ch.id];
+      const target = Math.max(0, (level / 100) * CHANNEL_SCALES[ch.id]);
+      if (level > 0) {
+        this.clearChannelStopTimer(ch.id);
+        const graph = this.ensureChannelGraph(ch.id, target);
+        if (graph) {
+          graph.gain.gain.setTargetAtTime(target, now, 0.06);
+        }
+      } else {
+        const graph = this.channelGraphs[ch.id];
+        if (graph) {
+          graph.gain.gain.setTargetAtTime(0, now, 0.04);
+          if (typeof window === 'undefined') {
+            this.teardownChannelGraph(ch.id);
+          } else if (this.channelStopTimers[ch.id] === undefined) {
+            this.channelStopTimers[ch.id] = window.setTimeout(() => {
+              this.teardownChannelGraph(ch.id);
+            }, 220);
+          }
+        }
       }
     }
 
@@ -508,18 +587,12 @@ export class SoundscapeAudioController {
 
   public stopImmediate(): void {
     this.clearFadeTimer();
+    this.clearAllChannelStopTimers();
     for (const ch of SOUNDSCAPE_CHANNELS) {
-      const graph = this.channelGraphs[ch.id];
-      if (!graph) continue;
-      for (const src of graph.sources) {
-        try {
-          src.stop();
-        } catch {
-          // Ignore already-stopped audio sources
-        }
-      }
+      this.teardownChannelGraph(ch.id);
     }
     this.channelGraphs = {};
+    this.buffers = null;
     this.masterGain = null;
 
     if (this.ctx) {

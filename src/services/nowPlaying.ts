@@ -4,6 +4,7 @@ import {
   getPlexServers,
   getPlexToken,
   getBestPlexConnectionUri,
+  invalidatePlexServersCache,
   type PlexServerResource,
 } from './plex';
 import { matchPlexServerFromList } from './photoSyncService';
@@ -142,6 +143,8 @@ export async function fetchHaNowPlaying(params: {
   accessToken?: string;
   entityId: string;
   allowControls?: boolean;
+  lastArtworkKey?: string;
+  previousArtworkUrl?: string;
   signal?: AbortSignal;
 }): Promise<NowPlayingTrackState> {
   const res = await fetchHomeAssistantMediaPlayer(
@@ -149,6 +152,7 @@ export async function fetchHaNowPlaying(params: {
       baseUrl: params.baseUrl,
       accessToken: params.accessToken,
       entityId: params.entityId,
+      ...(params.lastArtworkKey ? { lastArtworkKey: params.lastArtworkKey } : {}),
     },
     params.signal
   );
@@ -167,6 +171,9 @@ export async function fetchHaNowPlaying(params: {
   const isActive = res.state === 'playing' || res.state === 'paused' || res.state === 'buffering';
   const sampledAtMs = res.positionUpdatedAt ? Date.parse(res.positionUpdatedAt) : Date.now();
   const safeSampledAt = Number.isFinite(sampledAtMs) ? sampledAtMs : Date.now();
+  const resolvedArtworkUrl = res.artworkUnchanged
+    ? params.previousArtworkUrl
+    : res.artworkDataUrl;
 
   return {
     status:
@@ -180,7 +187,8 @@ export async function fetchHaNowPlaying(params: {
     title: res.title || (isActive ? res.friendlyName || params.entityId : 'Nothing playing right now'),
     artistOrSubtitle: res.artist || (isActive ? undefined : res.friendlyName),
     albumOrSeries: res.album,
-    artworkUrl: res.artworkDataUrl,
+    artworkUrl: resolvedArtworkUrl,
+    artworkKey: res.artworkKey,
     playerName: res.friendlyName,
     mediaKind:
       res.mediaContentType === 'music'
@@ -213,63 +221,85 @@ export async function fetchPlexNowPlaying(params: {
     };
   }
 
-  const servers = await getPlexServers(accountToken);
-  const chosen: PlexServerResource | undefined = matchPlexServerFromList(
-    servers,
-    params.serverClientId || params.serverName
-      ? {
-          serverClientIdentifier: params.serverClientId,
-          serverName: params.serverName,
-          serverUri: '',
-          sectionKey: '',
-          scopeMode: 'timeline',
-        }
-      : undefined
-  );
+  const querySessions = async (forceDiscover = false) => {
+    const servers = await getPlexServers(accountToken, params.signal, forceDiscover);
+    const chosen: PlexServerResource | undefined = matchPlexServerFromList(
+      servers,
+      params.serverClientId || params.serverName
+        ? {
+            serverClientIdentifier: params.serverClientId,
+            serverName: params.serverName,
+            serverUri: '',
+            sectionKey: '',
+            scopeMode: 'timeline',
+          }
+        : undefined
+    );
 
-  if (!chosen) {
+    if (!chosen) {
+      return {
+        missingServer: true as const,
+        track: {
+          status: 'idle' as const,
+          title: 'Plex Server Offline',
+          mediaKind: 'unknown' as const,
+          canControl: false,
+          error: 'Could not find a reachable Plex server for this account.',
+        },
+      };
+    }
+
+    const uri = getBestPlexConnectionUri(chosen).replace(/\/+$/, '');
+    const serverToken = chosen.accessToken || accountToken;
+    if (!uri || !serverToken) {
+      return {
+        missingServer: true as const,
+        track: {
+          status: 'idle' as const,
+          title: 'Plex Server Unreachable',
+          mediaKind: 'unknown' as const,
+          canControl: false,
+          error: 'No direct Plex connection URL was available.',
+        },
+      };
+    }
+
+    const res = await fetch(`${uri}/status/sessions`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'X-Plex-Token': serverToken,
+        'X-Plex-Client-Identifier': getPlexClientId(),
+        'X-Plex-Product': 'Ambiently Smart Display',
+      },
+      signal: params.signal,
+    });
+    return { missingServer: false as const, res, uri, serverToken };
+  };
+
+  let attempt = await querySessions(false);
+  if (attempt.missingServer) {
+    return attempt.track;
+  }
+
+  if (attempt.res.status === 401 || attempt.res.status === 403) {
+    invalidatePlexServersCache();
+    attempt = await querySessions(true);
+    if (attempt.missingServer) {
+      return attempt.track;
+    }
+  }
+
+  if (!attempt.res.ok) {
     return {
       status: 'idle',
-      title: 'Plex Server Offline',
+      title: `Plex Error (${attempt.res.status})`,
       mediaKind: 'unknown',
       canControl: false,
-      error: 'Could not find a reachable Plex server for this account.',
+      error: `Plex returned HTTP ${attempt.res.status}`,
     };
   }
 
-  const uri = getBestPlexConnectionUri(chosen).replace(/\/+$/, '');
-  const serverToken = chosen.accessToken || accountToken;
-  if (!uri || !serverToken) {
-    return {
-      status: 'idle',
-      title: 'Plex Server Unreachable',
-      mediaKind: 'unknown',
-      canControl: false,
-      error: 'No direct Plex connection URL was available.',
-    };
-  }
-
-  const res = await fetch(`${uri}/status/sessions`, {
-    method: 'GET',
-    headers: {
-      Accept: 'application/json',
-      'X-Plex-Token': serverToken,
-      'X-Plex-Client-Identifier': getPlexClientId(),
-      'X-Plex-Product': 'Ambiently Smart Display',
-    },
-    signal: params.signal,
-  });
-
-  if (!res.ok) {
-    return {
-      status: 'idle',
-      title: `Plex Error (${res.status})`,
-      mediaKind: 'unknown',
-      canControl: false,
-      error: `Plex returned HTTP ${res.status}`,
-    };
-  }
-
-  const payload = await res.json();
-  return parsePlexSessionsPayload(payload, uri, serverToken, params.playerFilter);
+  const payload = await attempt.res.json();
+  return parsePlexSessionsPayload(payload, attempt.uri, attempt.serverToken, params.playerFilter);
 }

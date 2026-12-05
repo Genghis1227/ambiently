@@ -23,6 +23,7 @@ export interface NowPlayingTrackState {
   artistOrSubtitle?: string;
   albumOrSeries?: string;
   artworkUrl?: string;
+  artworkKey?: string;
   playerName?: string;
   userName?: string;
   mediaKind: 'music' | 'video' | 'unknown';
