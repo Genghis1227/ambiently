@@ -11,6 +11,16 @@ export { APP_VERSION };
 
 export const RELEASES: ReleaseEntry[] = [
   {
+    version: "v0.8.19",
+    date: "December 7, 2026",
+    title: "Phase 3 Security Architecture: Turnstile, POST Secret Feeds & 6-Digit Parent PIN",
+    highlights: [
+      "Opt-In Cloudflare Turnstile Bot Protection: Added optional Turnstile challenge support for Email OTP sign-in and forgotten PIN reset via TURNSTILE_SITE_KEY / VITE_TURNSTILE_SITE_KEY (zero-config deployments remain completely unaffected).",
+      "Secret Feed URLs via POST JSON Bodies: Migrated /api/ical, /api/gphotos, and /api/gdrive client requests from GET query strings to 8 KB bounded POST JSON bodies across Cloudflare Pages Functions, Node server, and Vite dev middleware while preserving backward-compatible GET support.",
+      "Optional 6-Digit Parent PIN: Added 4-digit or 6-digit numeric Parent PIN selection in Settings and PinOverlay with full backward compatibility for existing 4-digit PIN hashes.",
+    ],
+  },
+  {
     version: "v0.8.18",
     date: "December 7, 2026",
     title: "Phase 2 Edge, Client & Supabase Security Hardening",
