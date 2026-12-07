@@ -172,6 +172,27 @@ export function mayReachHomeNetwork(
 // For the /api request being handled: may it reach the home network? (mayReachHomeNetwork)
 const homeNetworkScope = new AsyncLocalStorage<boolean>();
 const MAX_GZIP_CACHE_ITEMS = 96;
+const MAX_DYNAMIC_GZIP_BYTES = 2 * 1024 * 1024;
+const FAST_GZIP_THRESHOLD_BYTES = 128 * 1024;
+const ACCEPT_GZIP_RE = /\bgzip\b(?!\s*;\s*q\s*=\s*0(?:\.0+)?(?:\s*,|\s*$))/i;
+
+function isLoopbackPeer(req: IncomingMessage): boolean {
+  const peer = (req.socket?.remoteAddress || '').trim().toLowerCase();
+  return peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1';
+}
+
+function appendVaryHeader(res: ServerResponse, token: string): void {
+  const existing = res.getHeader('Vary');
+  const rawList = Array.isArray(existing) ? existing.join(',') : String(existing || '');
+  const tokens = rawList
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (!tokens.some((part) => part.toLowerCase() === token.toLowerCase())) {
+    tokens.push(token);
+  }
+  res.setHeader('Vary', tokens.join(', '));
+}
 
 function buildRuntimeConfigScript(): string {
   const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
@@ -294,13 +315,13 @@ function isHttpsRequest(req?: IncomingMessage): boolean {
     return false;
   }
   const rawProto = req?.headers['x-forwarded-proto'];
-  const proto = Array.isArray(rawProto) ? rawProto[0] : rawProto;
-  return (
-    String(proto || '')
-      .split(',')[0]
-      .trim()
-      .toLowerCase() === 'https'
-  );
+  const proto = Array.isArray(rawProto) ? rawProto.join(',') : String(rawProto || '');
+  const rightmostProto = proto
+    .split(',')
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean)
+    .at(-1);
+  return rightmostProto === 'https';
 }
 
 function applySecurityHeaders(
@@ -340,6 +361,20 @@ function applyApiSecurityHeaders(res: ServerResponse): void {
   if (!res.hasHeader('X-Robots-Tag')) {
     res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   }
+  if (res.statusCode >= 400 && !res.hasHeader('Cache-Control')) {
+    res.setHeader('Cache-Control', 'private, no-store');
+  }
+  if ((process.env.AMBIENTLY_API_KEY || '').trim()) {
+    const existingCc = String(res.getHeader('Cache-Control') || '');
+    if (/\bpublic\b/i.test(existingCc)) {
+      const downgraded = existingCc
+        .replace(/\bpublic\b/gi, 'private')
+        .replace(/,\s*s-maxage=\d+/gi, '')
+        .replace(/\bs-maxage=\d+\s*,?\s*/gi, '')
+        .trim();
+      res.setHeader('Cache-Control', downgraded || 'private, no-store');
+    }
+  }
 }
 
 async function serveStaticFile(
@@ -376,7 +411,7 @@ async function serveStaticFile(
   const canGzip =
     COMPRESSIBLE_EXTENSIONS.has(ext) &&
     stat.size >= 1024 &&
-    /\bgzip\b/i.test(acceptEncoding);
+    ACCEPT_GZIP_RE.test(acceptEncoding);
 
   if (canGzip) {
     res.setHeader('Vary', 'Accept-Encoding');
@@ -485,7 +520,10 @@ async function handleApiRoute(
     }
     let fullUrl: URL;
     try {
-      fullUrl = new URL(req.url || '/', `${protocol}://${host}`);
+      const rawReqUrl = req.url || '/';
+      const queryIdx = rawReqUrl.indexOf('?');
+      const search = queryIdx >= 0 ? rawReqUrl.slice(queryIdx) : '';
+      fullUrl = new URL(`/api/${routeName}${search}`, `${protocol}://${host}`);
     } catch {
       applyApiSecurityHeaders(res);
       res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -515,14 +553,27 @@ async function handleApiRoute(
 
     const requestBody =
       method === 'POST' ? await readBoundedRequestBody(req, MAX_API_POST_BODY_BYTES) : undefined;
-    const webRequest = new Request(fullUrl, {
-      method,
-      headers,
-      ...(requestBody ? { body: new Uint8Array(requestBody) } : {}),
-    });
-    const webResponse = await homeNetworkScope.run(mayReachHomeNetwork(host), () =>
-      handler({ request: webRequest })
-    );
+    const reqAbortController = new AbortController();
+    const onClientClose = () => {
+      if (!res.writableEnded) {
+        reqAbortController.abort();
+      }
+    };
+    res.on('close', onClientClose);
+    let webResponse: Response;
+    try {
+      const webRequest = new Request(fullUrl, {
+        method,
+        headers,
+        signal: reqAbortController.signal,
+        ...(requestBody ? { body: new Uint8Array(requestBody) } : {}),
+      });
+      webResponse = await homeNetworkScope.run(mayReachHomeNetwork(host), () =>
+        handler({ request: webRequest })
+      );
+    } finally {
+      res.off('close', onClientClose);
+    }
 
     res.statusCode = webResponse.status;
     webResponse.headers.forEach((val, key) => {
@@ -535,15 +586,17 @@ async function handleApiRoute(
     const acceptEncoding = String(req.headers['accept-encoding'] || '');
     if (
       !hasEncoding &&
-      acceptEncoding.includes('gzip') &&
+      ACCEPT_GZIP_RE.test(acceptEncoding) &&
       bodyBuffer.byteLength >= GZIP_API_MIN_BYTES &&
+      bodyBuffer.byteLength <= MAX_DYNAMIC_GZIP_BYTES &&
       COMPRESSIBLE_API_MIME_RE.test(contentType)
     ) {
-      const compressed = await gzipAsync(bodyBuffer);
+      const gzipLevel = bodyBuffer.byteLength >= FAST_GZIP_THRESHOLD_BYTES ? 1 : 6;
+      const compressed = await gzipAsync(bodyBuffer, { level: gzipLevel });
       if (compressed.byteLength < bodyBuffer.byteLength) {
         bodyBuffer = compressed;
         res.setHeader('Content-Encoding', 'gzip');
-        res.setHeader('Vary', 'Accept-Encoding');
+        appendVaryHeader(res, 'Accept-Encoding');
       }
     }
     res.setHeader('Content-Length', bodyBuffer.byteLength);
@@ -581,6 +634,25 @@ export function createAmbientlyServer(): http.Server {
       res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Bad Request');
       return;
+    }
+
+    // 0. Global Host header & AMBIENTLY_ALLOWED_HOSTS guard (exempt loopback /api/health for Docker HEALTHCHECK)
+    const isLoopbackHealthCheck = pathname === '/api/health' && isLoopbackPeer(req);
+    if (!isLoopbackHealthCheck) {
+      const rawHost = req.headers.host;
+      const validHost = parseValidatedHostHeader(typeof rawHost === 'string' ? rawHost : undefined);
+      if (!validHost) {
+        applyApiSecurityHeaders(res);
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Bad Request: Invalid Host header' }));
+        return;
+      }
+      if (!isHostAllowedByEnv(validHost)) {
+        applyApiSecurityHeaders(res);
+        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Forbidden: Host is not in AMBIENTLY_ALLOWED_HOSTS' }));
+        return;
+      }
     }
 
     // 1. Container & Raspberry Pi Kiosk Healthcheck

@@ -320,11 +320,17 @@ function setCachedAqi(key: string, data: AirQualityData): void {
   }
 }
 
+const inFlightAqiRequests = new Map<
+  string,
+  Promise<{ data: AirQualityData; isStaleCache: boolean }>
+>();
+
 export async function fetchAirQualityData(
   lat: number,
   lon: number,
   locationName: string,
-  forceRefresh: boolean = false
+  forceRefresh: boolean = false,
+  signal?: AbortSignal
 ): Promise<{ data: AirQualityData; isStaleCache: boolean }> {
   const cacheKey = getAqiCacheKey(lat, lon);
   const cached = getCachedAqi(cacheKey);
@@ -335,22 +341,35 @@ export async function fetchAirQualityData(
     };
   }
 
+  const existingInFlight = !forceRefresh ? inFlightAqiRequests.get(cacheKey) : undefined;
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
   const url = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lon}&current=us_aqi,pm2_5,pm10,ozone,uv_index,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen&hourly=uv_index,us_aqi&timezone=auto&forecast_days=1`;
 
-  try {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`Air quality fetch failed: ${res.statusText}`);
-    const raw = (await res.json()) as Record<string, any>;
-    const normalized = normalizeOpenMeteoAirQuality(raw, lat, lon, locationName);
-    setCachedAqi(cacheKey, normalized);
-    return { data: normalized, isStaleCache: false };
-  } catch (err) {
-    if (cached) {
-      return {
-        data: { ...cached.data, locationName },
-        isStaleCache: true,
-      };
+  const reqPromise = (async (): Promise<{ data: AirQualityData; isStaleCache: boolean }> => {
+    try {
+      const res = await fetch(url, { signal });
+      if (!res.ok) throw new Error(`Air quality fetch failed: ${res.statusText}`);
+      const raw = (await res.json()) as Record<string, any>;
+      const normalized = normalizeOpenMeteoAirQuality(raw, lat, lon, locationName);
+      setCachedAqi(cacheKey, normalized);
+      return { data: normalized, isStaleCache: false };
+    } catch (err: any) {
+      if (err?.name === 'AbortError') throw err;
+      if (cached) {
+        return {
+          data: { ...cached.data, locationName },
+          isStaleCache: true,
+        };
+      }
+      throw err;
+    } finally {
+      inFlightAqiRequests.delete(cacheKey);
     }
-    throw err;
-  }
+  })();
+
+  inFlightAqiRequests.set(cacheKey, reqPromise);
+  return reqPromise;
 }

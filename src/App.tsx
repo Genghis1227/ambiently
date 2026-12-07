@@ -98,18 +98,36 @@ function useActiveCanvasTrashCount(
   deletedWidgetCount: number,
   paused: boolean
 ): number {
-  const hasUnarchivedExpiringNote = useMemo(
-    () => activeCanvasNotes.some((n) => !n.archivedAt && Boolean(n.expiresAt)),
-    [activeCanvasNotes]
-  );
-  const minuteClock = useSharedClock('minute', hasUnarchivedExpiringNote && !paused);
-  const minuteNowMs = minuteClock.getTime();
+  const [expiryTick, setExpiryTick] = useState(0);
+
+  useEffect(() => {
+    if (paused) return;
+    const nowMs = Date.now();
+    let earliestFutureMs = Infinity;
+    for (const n of activeCanvasNotes) {
+      if (n.archivedAt || !n.expiresAt) continue;
+      const expMs = new Date(n.expiresAt).getTime();
+      if (Number.isFinite(expMs) && expMs > nowMs && expMs < earliestFutureMs) {
+        earliestFutureMs = expMs;
+      }
+    }
+    if (!Number.isFinite(earliestFutureMs)) return;
+    // Cap timeout delay to 24h to avoid 32-bit timer overflow
+    const delayMs = Math.min(Math.max(250, earliestFutureMs - nowMs + 250), 24 * 60 * 60 * 1000);
+    const timer = window.setTimeout(() => {
+      setExpiryTick((t) => t + 1);
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [activeCanvasNotes, paused, expiryTick]);
+
   return useMemo(() => {
+    void expiryTick;
+    const nowMs = Date.now();
     const expiredOrArchivedNotes = activeCanvasNotes.filter(
-      (n) => n.archivedAt || (n.expiresAt && new Date(n.expiresAt).getTime() <= minuteNowMs)
+      (n) => n.archivedAt || (n.expiresAt && new Date(n.expiresAt).getTime() <= nowMs)
     ).length;
     return expiredOrArchivedNotes + deletedWidgetCount;
-  }, [activeCanvasNotes, minuteNowMs, deletedWidgetCount]);
+  }, [activeCanvasNotes, deletedWidgetCount, expiryTick]);
 }
 
 const SettingsModal = lazy(() =>
@@ -158,6 +176,7 @@ interface CarouselRotationControllerProps {
   visibleTabIds: string;
   activeTabIdResolved: string;
   isAnyOverlayOpen: boolean;
+  nightModeEnabled: boolean;
   showIdleScreensaver: boolean;
   isSchedulePinned: boolean;
   onCloseUnscopedOverlays: () => void;
@@ -170,6 +189,7 @@ const CarouselRotationController = memo(function CarouselRotationController({
   visibleTabIds,
   activeTabIdResolved,
   isAnyOverlayOpen,
+  nightModeEnabled,
   showIdleScreensaver,
   isSchedulePinned,
   onCloseUnscopedOverlays,
@@ -203,13 +223,14 @@ const CarouselRotationController = memo(function CarouselRotationController({
     };
   }, [carouselEnabled, pauseCarouselTemporarily]);
 
-  // Tab auto-carousel rotation (pauses automatically when user interacts or any modal/hub/input is active)
+  // Tab auto-carousel rotation (pauses automatically when user interacts, night mode, hidden tab, or any modal/hub/input is active)
   useEffect(() => {
     const tabIds = visibleTabIds.split('\n').filter(Boolean);
     if (
       !carouselEnabled ||
       isCarouselPaused ||
       isAnyOverlayOpen ||
+      nightModeEnabled ||
       showIdleScreensaver ||
       isSchedulePinned ||
       tabIds.length <= 1
@@ -218,8 +239,11 @@ const CarouselRotationController = memo(function CarouselRotationController({
     }
 
     const interval = setInterval(() => {
-      // Never rotate if any widget modal, dialog, or inline editor is open, or if an input is focused
+      // Never rotate if tab is hidden, any widget modal/dialog/inline editor is open, or an input is focused
       if (typeof document !== 'undefined') {
+        if (document.visibilityState === 'hidden') {
+          return;
+        }
         if (document.querySelector('[role="dialog"], [aria-modal="true"], [data-carousel-lock="true"]')) {
           return;
         }
@@ -246,6 +270,7 @@ const CarouselRotationController = memo(function CarouselRotationController({
     carouselEnabled,
     isCarouselPaused,
     isAnyOverlayOpen,
+    nightModeEnabled,
     showIdleScreensaver,
     isSchedulePinned,
     rotateDurationSec,
@@ -346,6 +371,7 @@ const CanvasScheduleController = memo<{
       visibleTabIds={visibleTabIds}
       activeTabIdResolved={activeTabIdResolved}
       isAnyOverlayOpen={isAnyOverlayOpen}
+      nightModeEnabled={nightModeEnabled}
       showIdleScreensaver={showIdleScreensaver}
       isSchedulePinned={Boolean(activeScheduleRule && !isScheduleSnoozed)}
       onCloseUnscopedOverlays={closeUnscopedOverlays}
@@ -446,7 +472,6 @@ export function App() {
       if (user) {
         if (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED' || user.id === pulledForUserId) return;
         pulledForUserId = user.id;
-        console.log('Ambiently authenticated as:', user.email);
         const target = await resolveActiveDashboardId();
         setRealtimeBoardId(target?.dashboardId || user.id);
         try {
@@ -935,28 +960,38 @@ export function App() {
   // Screen Wake Lock API for always-on ambient smart display
   useEffect(() => {
     let wakeLock: any = null;
+    let cancelled = false;
     const requestWakeLock = async () => {
-      if ('wakeLock' in navigator && settings.wakeLockEnabled) {
-        try {
-          wakeLock = await (navigator as any).wakeLock.request('screen');
-        } catch (err: any) {
-          console.warn('Wake Lock request error:', err.message);
+      if (cancelled || !('wakeLock' in navigator) || !settings.wakeLockEnabled) return;
+      try {
+        const sentinel = await (navigator as any).wakeLock.request('screen');
+        if (cancelled) {
+          sentinel.release().catch(() => {});
+          return;
         }
+        if (wakeLock && wakeLock !== sentinel) {
+          wakeLock.release().catch(() => {});
+        }
+        wakeLock = sentinel;
+      } catch (err: any) {
+        console.warn('Wake Lock request error:', err.message);
       }
     };
 
-    requestWakeLock();
+    void requestWakeLock();
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        requestWakeLock();
+        void requestWakeLock();
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      cancelled = true;
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (wakeLock) {
         wakeLock.release().catch(() => {});
+        wakeLock = null;
       }
     };
   }, [settings.wakeLockEnabled]);
@@ -1409,8 +1444,8 @@ export function App() {
   useEffect(() => {
     if (!showIdleScreensaver) return;
     const interval = window.setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'hidden') return;
       if (
-        typeof document !== 'undefined' &&
         document.querySelector('[role="dialog"], [aria-modal="true"], [data-carousel-lock="true"]')
       ) {
         setIsIdleScreensaverActive(false);
@@ -1522,6 +1557,15 @@ export function App() {
     deletedWidgetCount,
     settings.nightModeEnabled
   );
+
+  const handleToggleDockHidden = useCallback(() => {
+    handleAuthorizeSettingsAction(
+      () => {
+        void toggleDockHidden();
+      },
+      { subtitle: 'Enter parent PIN to show or hide the navigation toolbar' }
+    );
+  }, [handleAuthorizeSettingsAction, toggleDockHidden]);
 
   if (!isInitialized) {
     return (
@@ -1763,14 +1807,7 @@ export function App() {
           canUndoOrganize={canUndoActiveTabLayout}
           onToggleMobileCompanion={isMobileViewport ? handleEnterMobileCompanion : undefined}
           isDockHidden={settings.isDockHidden}
-          onToggleDockHidden={() =>
-            handleAuthorizeSettingsAction(
-              () => {
-                void toggleDockHidden();
-              },
-              { subtitle: 'Enter parent PIN to show or hide the navigation toolbar' }
-            )
-          }
+          onToggleDockHidden={handleToggleDockHidden}
           isNightMode={settings.nightModeEnabled}
         />
       )}
@@ -2046,14 +2083,18 @@ export function App() {
             config={activeKanbanOverlay.config}
             isLight={activeKanbanOverlay.isLight}
             dockPaddingClass={dockPaddingClasses}
-            onUpdateConfig={(updates) => {
-              const live = useDashboardStore
-                .getState()
-                .widgets.find((w) => w.id === activeKanbanOverlay.widgetId);
-              if (live) {
-                void updateWidget(live.id, { config: { ...live.config, ...updates } });
-              }
-            }}
+            onUpdateConfig={
+              isCanvasLocked
+                ? undefined
+                : (updates) => {
+                    const live = useDashboardStore
+                      .getState()
+                      .widgets.find((w) => w.id === activeKanbanOverlay.widgetId);
+                    if (live) {
+                      void updateWidget(live.id, { config: { ...live.config, ...updates } });
+                    }
+                  }
+            }
             onClose={() => setKanbanFullScreenOverlay(null)}
           />
         )}

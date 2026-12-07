@@ -147,8 +147,9 @@ const ImageWidgetInner: React.FC<ImageWidgetProps> = ({
 
   const handleUrlSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (inputUrl.trim()) {
-      handleSelectMedia(inputUrl.trim(), undefined, {
+    const safeUrl = sanitizeExternalHttpUrl(inputUrl.trim());
+    if (safeUrl) {
+      handleSelectMedia(safeUrl, undefined, {
         mp4Url: undefined,
         mediaSource: 'custom',
       });
@@ -339,6 +340,7 @@ const ImageWidgetInner: React.FC<ImageWidgetProps> = ({
           alt={config.title || 'Image'}
           loading="lazy"
           decoding="async"
+          referrerPolicy="no-referrer"
           onError={() => {
             if (
               !currentErrors.fallbackToRawImg &&

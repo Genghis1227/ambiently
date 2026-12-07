@@ -94,6 +94,7 @@ export const ProfileAvatar: React.FC<ProfileAvatarProps> = ({
         <img
           src={src}
           alt={resolvedProfile.name}
+          referrerPolicy="no-referrer"
           className="w-full h-full object-cover"
           onError={() => src && setFailedSrc(src)}
         />

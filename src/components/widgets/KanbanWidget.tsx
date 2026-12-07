@@ -10,6 +10,7 @@ import {
 import { useKanbanStore } from '../../stores/useKanbanStore';
 import { useChoreStore } from '../../stores/useChoreStore';
 import { useDashboardStore } from '../../store/dashboardStore';
+import { isCanvasPinLocked } from '../../utils/pinValidation';
 import {
   KANBAN_COLUMNS,
   resolveWidgetActiveBoardId,
@@ -66,10 +67,10 @@ export const KanbanWidget: React.FC<KanbanWidgetProps> = ({
   const archiveAllDone = useKanbanStore((s) => s.archiveAllDone);
   const clearDoneCards = useKanbanStore((s) => s.clearDoneCards);
 
-  const dashboardSettings = useDashboardStore((s) => s.settings);
-  const isNightMode =
-    Boolean(dashboardSettings?.nightModeEnabled) ||
-    isAmbientlyInNightMode(dashboardSettings);
+  const nightModeEnabled = useDashboardStore((s) => Boolean(s.settings?.nightModeEnabled));
+  const displayDensity = useDashboardStore((s) => s.settings?.displayDensity || 1);
+  const isCanvasLocked = useDashboardStore((s) => isCanvasPinLocked(s.settings));
+  const isNightMode = nightModeEnabled || isAmbientlyInNightMode();
 
   const [localBoardId, setLocalBoardId] = useState<string>(() =>
     resolveWidgetActiveBoardId(config, boards)
@@ -197,7 +198,7 @@ export const KanbanWidget: React.FC<KanbanWidgetProps> = ({
 
   const isThreeColumnLayout = shouldUseThreeColumnKanbanTile(
     containerWidth,
-    dashboardSettings?.displayDensity || 1
+    displayDensity
   );
 
   const activeColumnMeta = KANBAN_COLUMNS[activeColIndex];
@@ -755,7 +756,7 @@ export const KanbanWidget: React.FC<KanbanWidgetProps> = ({
           />
         )}
 
-        {boardModalState.open && (
+        {!isCanvasLocked && boardModalState.open && (
           <KanbanBoardModal
             isOpen={boardModalState.open}
             mode={boardModalState.mode}
@@ -793,6 +794,7 @@ export const KanbanWidget: React.FC<KanbanWidgetProps> = ({
             onCancel={() => setConfirmClearDoneOpen(false)}
             onConfirm={async () => {
               setConfirmClearDoneOpen(false);
+              if (isCanvasLocked) return;
               await clearDoneCards(activeBoard.id);
             }}
           />

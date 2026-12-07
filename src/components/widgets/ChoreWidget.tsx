@@ -112,15 +112,26 @@ export const ChoreWidget: React.FC<ChoreWidgetProps> = ({
 
   useEffect(() => {
     if (isCanvasOccluded) return;
-    const wakeTimeoutId = window.setTimeout(() => {
-      setNow(new Date());
-    }, 0);
-    const intervalId = window.setInterval(() => {
-      setNow(new Date());
-    }, 30_000);
+    let midnightTimer: number | null = null;
+    const scheduleNextMidnight = () => {
+      const current = new Date();
+      setNow(current);
+      const nextMidnight = new Date(
+        current.getFullYear(),
+        current.getMonth(),
+        current.getDate() + 1,
+        0,
+        0,
+        0,
+        250
+      );
+      const delayMs = Math.max(1000, nextMidnight.getTime() - current.getTime());
+      midnightTimer = window.setTimeout(scheduleNextMidnight, delayMs);
+    };
+    const wakeTimeoutId = window.setTimeout(scheduleNextMidnight, 0);
     return () => {
       window.clearTimeout(wakeTimeoutId);
-      window.clearInterval(intervalId);
+      if (midnightTimer !== null) window.clearTimeout(midnightTimer);
     };
   }, [isCanvasOccluded]);
 

@@ -377,7 +377,7 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
   };
 
   const handleAppendChecklistItem = (note: StickyNoteItem) => {
-    if (!newCheckItemText.trim()) return;
+    if (isCanvasLocked || !newCheckItemText.trim()) return;
     const existing = note.checklistItems || [];
     onUpdateNote(note.id, {
       isChecklist: true,
@@ -1463,32 +1463,33 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
                             </div>
                           ))}
 
-                          {addingChecklistNoteId === note.id ? (
-                            <div className="flex gap-1.5 pt-1">
-                              <input
-                                type="text"
-                                value={newCheckItemText}
-                                onChange={(e) => setNewCheckItemText(e.target.value)}
-                                onKeyDown={(e) => e.key === 'Enter' && handleAppendChecklistItem(note)}
-                                placeholder="New checklist item..."
-                                className="flex-1 bg-white/70 rounded-lg px-2 py-1 text-xs text-gray-900 focus:outline-none"
-                              />
+                          {!isCanvasLocked &&
+                            (addingChecklistNoteId === note.id ? (
+                              <div className="flex gap-1.5 pt-1">
+                                <input
+                                  type="text"
+                                  value={newCheckItemText}
+                                  onChange={(e) => setNewCheckItemText(e.target.value)}
+                                  onKeyDown={(e) => e.key === 'Enter' && handleAppendChecklistItem(note)}
+                                  placeholder="New checklist item..."
+                                  className="flex-1 bg-white/70 rounded-lg px-2 py-1 text-xs text-gray-900 focus:outline-none"
+                                />
+                                <button
+                                  onClick={() => handleAppendChecklistItem(note)}
+                                  className="px-2.5 py-1 bg-gray-900 text-white rounded-lg text-xs font-bold cursor-pointer"
+                                >
+                                  Add
+                                </button>
+                              </div>
+                            ) : (
                               <button
-                                onClick={() => handleAppendChecklistItem(note)}
-                                className="px-2.5 py-1 bg-gray-900 text-white rounded-lg text-xs font-bold cursor-pointer"
+                                onClick={() => setAddingChecklistNoteId(note.id)}
+                                className="text-[11px] font-semibold text-gray-700 hover:text-black flex items-center gap-1 pt-1 cursor-pointer"
                               >
-                                Add
+                                <Plus className="w-3 h-3" />
+                                <span>Add item</span>
                               </button>
-                            </div>
-                          ) : (
-                            <button
-                              onClick={() => setAddingChecklistNoteId(note.id)}
-                              className="text-[11px] font-semibold text-gray-700 hover:text-black flex items-center gap-1 pt-1 cursor-pointer"
-                            >
-                              <Plus className="w-3 h-3" />
-                              <span>Add item</span>
-                            </button>
-                          )}
+                            ))}
                         </div>
                       ) : isEditingThis ? (
                         <textarea

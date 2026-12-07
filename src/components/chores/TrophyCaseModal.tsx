@@ -187,6 +187,7 @@ export const TrophyCaseModal: React.FC<TrophyCaseModalProps> = ({
                             <img
                               src={trophy.imageUrl}
                               alt={trophy.itemName}
+                              referrerPolicy="no-referrer"
                               className="w-14 h-14 rounded-xl object-cover bg-slate-900 border border-slate-800 shrink-0"
                             />
                           ) : (

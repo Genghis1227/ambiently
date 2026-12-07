@@ -24,6 +24,8 @@ import {
 import { useMealStore } from '../../stores/useMealStore';
 import { useCalendarEventsStore } from '../../stores/useCalendarEventsStore';
 import { useProfileStore } from '../../stores/useProfileStore';
+import { useDashboardStore } from '../../store/dashboardStore';
+import { isCanvasPinLocked } from '../../utils/pinValidation';
 import {
   LOCAL_CALENDAR_ID,
   LOCAL_CALENDAR_NAME,
@@ -922,12 +924,14 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
   }, [allCombinedEvents, activeProfiles, selectedProfileId]);
 
   const openCreateLocalEvent = (date?: Date) => {
+    if (isCanvasPinLocked(useDashboardStore.getState().settings)) return;
     setEditingLocalEvent(null);
     setLocalEventInitialDate(date || new Date());
     setIsLocalEventModalOpen(true);
   };
 
   const openEditLocalEvent = (localEventId: string) => {
+    if (isCanvasPinLocked(useDashboardStore.getState().settings)) return;
     const found = localFamilyEvents.find((e) => e.id === localEventId);
     if (!found) return;
     setEditingLocalEvent(found);
@@ -936,6 +940,7 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
   };
 
   const handleSaveLocalEvent = async (input: LocalEventFormInput) => {
+    if (isCanvasPinLocked(useDashboardStore.getState().settings)) return;
     if (input.id) {
       await updateLocalEvent(input.id, {
         title: input.title,
@@ -966,6 +971,7 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
   };
 
   const handleDeleteLocalEvent = async (id: string) => {
+    if (isCanvasPinLocked(useDashboardStore.getState().settings)) return;
     await deleteLocalEvent(id);
   };
 

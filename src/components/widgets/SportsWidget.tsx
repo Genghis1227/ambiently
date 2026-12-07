@@ -252,13 +252,15 @@ export const SportsWidget: React.FC<SportsWidgetProps> = ({
     let active = true;
     let activeController: AbortController | null = null;
 
-    const runFetch = async () => {
+    const intervalMs = refreshIntervalMin * 60_000;
+
+    const runFetch = async (maxAgeMs = 0) => {
       lastFetchAtRef.current = Date.now();
       if (activeController) activeController.abort();
       const controller = new AbortController();
       activeController = controller;
       try {
-        const res = await fetchSportsScoreboard(leagueList, controller.signal);
+        const res = await fetchSportsScoreboard(leagueList, controller.signal, maxAgeMs);
         if (!active) return;
         setFetchResult({
           key: leaguesKey,
@@ -279,13 +281,15 @@ export const SportsWidget: React.FC<SportsWidgetProps> = ({
       }
     };
 
-    void runFetch();
+    const isDocHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    if (!shouldPauseRef.current && !isDocHidden) {
+      void runFetch(refreshTick > 0 ? 0 : intervalMs);
+    }
 
-    const intervalMs = refreshIntervalMin * 60_000;
     const interval = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (shouldPauseRef.current) return;
-      void runFetch();
+      void runFetch(0);
     }, intervalMs);
 
     const handleVisibility = () => {
@@ -294,7 +298,7 @@ export const SportsWidget: React.FC<SportsWidgetProps> = ({
         !shouldPauseRef.current &&
         Date.now() - lastFetchAtRef.current >= intervalMs
       ) {
-        void runFetch();
+        void runFetch(0);
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);

@@ -68,6 +68,18 @@ export const InAppWebViewerModal: React.FC<InAppWebViewerModalProps> = ({
   const [iframeKey, setIframeKey] = useState(0);
   const [reloadNonce, setReloadNonce] = useState(0);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const lastProxyNavAtRef = useRef(0);
+  const webProxyNonce = useMemo(() => {
+    void currentUrl;
+    void iframeKey;
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID().replace(/-/g, '');
+    }
+    return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+  }, [currentUrl, iframeKey]);
+  const webProxyNonceRef = useRef(webProxyNonce);
+  webProxyNonceRef.current = webProxyNonce;
+  const isProxiedWebViewActiveRef = useRef(false);
   const swRecoveryAttemptedRef = useRef(false);
   const isAnchorTitlePlaceholderRef = useRef(false);
 
@@ -193,15 +205,27 @@ export const InAppWebViewerModal: React.FC<InAppWebViewerModalProps> = ({
     return () => controller.abort();
   }, [isOpen, currentUrl, reloadNonce, loadReaderArticle]);
 
-  // Accept link navigation messages exclusively from our own Web View iframe window
+  // Accept link navigation messages exclusively from our own proxied Web View iframe window
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return;
     const handleMessage = (event: MessageEvent) => {
+      if (!isProxiedWebViewActiveRef.current) return;
+      if (event.origin !== 'null') return;
       if (event.source !== iframeRef.current?.contentWindow) return;
-      const data = event.data as { type?: unknown; url?: unknown } | null;
-      if (!data || data.type !== 'ambiently:web-proxy-navigate' || typeof data.url !== 'string') {
+      const data = event.data as { type?: unknown; url?: unknown; nonce?: unknown } | null;
+      if (
+        !data ||
+        data.type !== 'ambiently:web-proxy-navigate' ||
+        typeof data.url !== 'string' ||
+        typeof data.nonce !== 'string' ||
+        !data.nonce ||
+        data.nonce !== webProxyNonceRef.current
+      ) {
         return;
       }
+      const nowMs = Date.now();
+      if (nowMs - lastProxyNavAtRef.current < 250) return;
+      lastProxyNavAtRef.current = nowMs;
       const safeNextUrl = sanitizeExternalHttpUrl(data.url);
       if (!safeNextUrl) return;
       isAnchorTitlePlaceholderRef.current = true;
@@ -289,11 +313,12 @@ export const InAppWebViewerModal: React.FC<InAppWebViewerModalProps> = ({
         disallowOrigin: appOrigin,
       })
   );
+  isProxiedWebViewActiveRef.current = viewMode === 'web' && !canDirectFrame;
   const webIframeSrc = !safeCurrentUrl
     ? 'about:blank'
     : canDirectFrame
       ? safeCurrentUrl
-      : `/api/web-proxy?url=${encodeURIComponent(safeCurrentUrl)}`;
+      : `/api/web-proxy?url=${encodeURIComponent(safeCurrentUrl)}&navNonce=${encodeURIComponent(webProxyNonce)}`;
 
   return (
     <div

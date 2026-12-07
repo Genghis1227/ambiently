@@ -158,7 +158,9 @@ export const NavigationDock: React.FC<NavigationDockProps> = React.memo(({
   const [activeMode, setActiveMode] = useState<AutoOrganizeMode>('bento');
   const [isPeekOpen, setIsPeekOpen] = useState(false);
   const navRef = useRef<HTMLElement>(null);
-  const { isUpdateAvailable, latestVersion, applyUpdate } = useUpdateChecker();
+  const isUpdateAvailable = useUpdateChecker((s) => s.isUpdateAvailable);
+  const latestVersion = useUpdateChecker((s) => s.latestVersion);
+  const applyUpdate = useUpdateChecker((s) => s.applyUpdate);
   const nightModeSetting = useDashboardStore((s) => Boolean(s.settings?.nightModeEnabled));
   const effectiveNightMode = Boolean(isNightMode ?? nightModeSetting);
 

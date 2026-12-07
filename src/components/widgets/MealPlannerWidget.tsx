@@ -31,6 +31,7 @@ import { DEFAULT_AISLE_ORDER } from '../../types/meals';
 import { useMealStore } from '../../stores/useMealStore';
 import { useProfileStore } from '../../stores/useProfileStore';
 import { useDashboardStore } from '../../store/dashboardStore';
+import { isCanvasPinLocked } from '../../utils/pinValidation';
 import {
   aggregateIngredients,
   normalizeItemNameSingular,
@@ -157,19 +158,30 @@ export const MealPlannerWidget: React.FC<MealPlannerWidgetProps> = ({
   const nightModeEnabled = useDashboardStore((s) => Boolean(s.settings?.nightModeEnabled));
   const { isCanvasOccluded } = useDisplayActivity();
 
-  // Refresh clock tick every 60s so midnight date rollover stays accurate (paused while occluded)
+  // Schedule a single timer for next local midnight so date rollover stays accurate without 60s re-renders
   const [clockTick, setClockTick] = useState<number>(() => Date.now());
   useEffect(() => {
     if (isCanvasOccluded) return;
-    const wakeTimeoutId = window.setTimeout(() => {
-      setClockTick(Date.now());
-    }, 0);
-    const id = window.setInterval(() => {
-      setClockTick(Date.now());
-    }, 60_000);
+    let midnightTimer: number | null = null;
+    const scheduleNextMidnight = () => {
+      const now = new Date();
+      setClockTick(now.getTime());
+      const nextMidnight = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate() + 1,
+        0,
+        0,
+        0,
+        250
+      );
+      const delayMs = Math.max(1000, nextMidnight.getTime() - now.getTime());
+      midnightTimer = window.setTimeout(scheduleNextMidnight, delayMs);
+    };
+    const wakeTimeoutId = window.setTimeout(scheduleNextMidnight, 0);
     return () => {
       window.clearTimeout(wakeTimeoutId);
-      window.clearInterval(id);
+      if (midnightTimer !== null) window.clearTimeout(midnightTimer);
     };
   }, [isCanvasOccluded]);
 
@@ -513,6 +525,7 @@ export const MealPlannerWidget: React.FC<MealPlannerWidgetProps> = ({
   };
 
   const handleToggleWeekStartsOn = () => {
+    if (isCanvasPinLocked(useDashboardStore.getState().settings)) return;
     const next: WeekStartDay =
       effectiveWeekStartsOn === 'sunday' ? 'monday' : 'sunday';
     void setWeekStartsOn(next);
@@ -662,6 +675,7 @@ export const MealPlannerWidget: React.FC<MealPlannerWidgetProps> = ({
   const handleSendToStickyNote = async () => {
     if (syncableStickyNoteItems.length === 0) return;
     const dashStore = useDashboardStore.getState();
+    if (isCanvasPinLocked(dashStore.settings)) return;
     const makeId = () =>
       `chk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 

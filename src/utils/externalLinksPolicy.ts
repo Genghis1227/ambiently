@@ -55,19 +55,21 @@ export function resolveExternalBrowserLinkAccess(params: {
     };
   }
 
-  if (normalizedPolicy === 'always') {
-    return {
-      canOpenInBrowser: true,
-      shouldExitFullscreenBeforeOpen: Boolean(params.isDocumentFullscreen),
-      kioskReason: null,
-    };
-  }
-
+  // An active PIN-locked fullscreen kiosk always takes precedence over `'always'` so tapping an
+  // external link cannot silently call `document.exitFullscreen()` without Parent PIN verification.
   if (params.isKioskPinLocked) {
     return {
       canOpenInBrowser: false,
       shouldExitFullscreenBeforeOpen: false,
       kioskReason: 'pin_locked',
+    };
+  }
+
+  if (normalizedPolicy === 'always') {
+    return {
+      canOpenInBrowser: true,
+      shouldExitFullscreenBeforeOpen: Boolean(params.isDocumentFullscreen),
+      kioskReason: null,
     };
   }
 

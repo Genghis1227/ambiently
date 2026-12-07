@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { APP_VERSION } from '../data/version';
 import { invokeBeforeUpdateReload, registerBeforeUpdateReload } from './syncMerge';
+import { useDashboardStore } from '../store/dashboardStore';
 
 export { registerBeforeUpdateReload };
 
@@ -119,9 +120,10 @@ export function initUpdateChecker() {
     store.checkForUpdates();
   }, 3000);
 
-  // Poll every 5 minutes (300,000ms) while page is visible
+  // Poll every 5 minutes (300,000ms) while page is visible and not in Night Mode
   const intervalTimer = setInterval(() => {
     if (document.visibilityState === 'hidden') return;
+    if (useDashboardStore.getState().settings?.nightModeEnabled) return;
     lastFocusCheckAt = Date.now();
     store.checkForUpdates();
   }, 5 * 60 * 1000);
@@ -131,6 +133,7 @@ export function initUpdateChecker() {
   // Check whenever user switches tabs or wakes screen (throttled across visibilitychange+focus pairs)
   const onVisibilityChange = () => {
     if (document.visibilityState === 'visible') {
+      if (useDashboardStore.getState().settings?.nightModeEnabled) return;
       const now = Date.now();
       if (now - lastFocusCheckAt < 60_000) return;
       lastFocusCheckAt = now;
@@ -141,18 +144,24 @@ export function initUpdateChecker() {
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('focus', onVisibilityChange);
 
+  const onControllerChange = () => {
+    // New service worker activated, reload to get latest version
+    window.location.reload();
+  };
+
   // Listen to service worker controller change
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      // New service worker activated, reload to get latest version
-      window.location.reload();
-    });
+    navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
   }
 
   return () => {
+    isInitialized = false;
     clearTimeout(initialTimer);
     clearInterval(intervalTimer);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('focus', onVisibilityChange);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+    }
   };
 }

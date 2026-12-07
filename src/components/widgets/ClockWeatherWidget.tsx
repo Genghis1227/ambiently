@@ -66,7 +66,7 @@ const ClockReadout = React.memo<{
   isCanvasOccluded: boolean;
 }>(({ clockFace, clockAlign, showSeconds, timezone, isLight, isCanvasOccluded }) => {
   const { hour12 } = useTimePrefs();
-  const time = useSharedClock(showSeconds ? 'second' : '10s', !isCanvasOccluded);
+  const time = useSharedClock(showSeconds ? 'second' : 'minute', !isCanvasOccluded);
   const zt = getFormattedTimeForZone(time, timezone, hour12);
 
   return (

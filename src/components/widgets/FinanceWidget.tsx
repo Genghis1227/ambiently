@@ -276,7 +276,9 @@ export const FinanceWidget: React.FC<FinanceWidgetProps> = ({
     let active = true;
     let activeController: AbortController | null = null;
 
-    const runFetch = async () => {
+    const intervalMs = refreshIntervalMin * 60_000;
+
+    const runFetch = async (maxAgeMs = 0) => {
       lastFetchAtRef.current = Date.now();
       if (activeController) {
         activeController.abort();
@@ -284,7 +286,7 @@ export const FinanceWidget: React.FC<FinanceWidgetProps> = ({
       const controller = new AbortController();
       activeController = controller;
       try {
-        const res = await fetchFinanceQuotes(symbolList, range, controller.signal);
+        const res = await fetchFinanceQuotes(symbolList, range, controller.signal, maxAgeMs);
         if (!active) return;
         setFetchResult({
           key: requestKey,
@@ -307,13 +309,15 @@ export const FinanceWidget: React.FC<FinanceWidgetProps> = ({
       }
     };
 
-    void runFetch();
+    const isDocHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    if (!shouldPauseRef.current && !isDocHidden) {
+      void runFetch(refreshTick > 0 ? 0 : intervalMs);
+    }
 
-    const intervalMs = refreshIntervalMin * 60_000;
     const interval = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (shouldPauseRef.current) return;
-      void runFetch();
+      void runFetch(0);
     }, intervalMs);
 
     const handleVisibility = () => {
@@ -322,7 +326,7 @@ export const FinanceWidget: React.FC<FinanceWidgetProps> = ({
         !shouldPauseRef.current &&
         Date.now() - lastFetchAtRef.current >= intervalMs
       ) {
-        void runFetch();
+        void runFetch(0);
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);

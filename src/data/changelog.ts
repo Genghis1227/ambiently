@@ -11,6 +11,16 @@ export { APP_VERSION };
 
 export const RELEASES: ReleaseEntry[] = [
   {
+    version: "v0.8.17",
+    date: "December 7, 2026",
+    title: "Full-Stack Security Hardening & 24/7 Kiosk Performance Pass",
+    highlights: [
+      "Server, Edge API & Supabase Hardening: Normalized percent-encoded API rate-limit buckets, blocked public-to-private redirect pivots under LAN mode, eliminated /api/reader regex backtracking with a linear DOM pass, capped /api/ical expansion and RAM budgets, preserved Vary headers on gzipped API responses, enforced AMBIENTLY_ALLOWED_HOSTS globally + in compose.yaml, serialized Supabase board quota checks with pg_advisory_xact_lock, and aligned camera/service/Home Assistant credential stripping across SQL and client.",
+      "Kiosk Canvas Lock, Backup & Web Viewer Protection: Gated widget config persistence and structural/destructive mutations consistently under Canvas Lock, prevented imported JSON backups from overwriting active device PINs or lock flags, sanitized restored/synced household snapshots and image URLs, added per-load nonce + origin validation to In-App Web Viewer proxy navigation, and tracked fullscreenchange in Media Embed.",
+      "24/7 Kiosk Efficiency & Memory Stability: Paused tab auto-carousel during Night Mode and hidden tabs, suspended occluded Media Embed iframes, deduplicated Photo Frame album precaching and normalized polaroid z-index stacking, added fresh-cache short-circuiting and in-flight deduplication to Finance/Sports/AQI services, replaced polling intervals with midnight/expiry timeouts, paused idle timers, and added server disconnect/deadline cancellation + 2 MB dynamic gzip caps.",
+    ],
+  },
+  {
     version: "v0.8.16",
     date: "December 6, 2026",
     title: "Self-Hosted DNS-Rebinding Protection for Home Network APIs",

@@ -25,7 +25,7 @@ export const ClockWidget: React.FC<ClockWidgetProps> = ({
 }) => {
   const { hour12 } = useTimePrefs();
   const { isCanvasOccluded } = useDisplayActivity();
-  const time = useSharedClock(showSeconds ? 'second' : '10s', !isCanvasOccluded);
+  const time = useSharedClock(showSeconds ? 'second' : 'minute', !isCanvasOccluded);
 
   const zt = getFormattedTimeForZone(time, timezone, hour12);
 

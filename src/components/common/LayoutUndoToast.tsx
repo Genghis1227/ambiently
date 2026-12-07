@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { RotateCcw, X } from 'lucide-react';
 import { useDashboardStore } from '../../store/dashboardStore';
+import { isCanvasPinLocked } from '../../utils/pinValidation';
 
 const isApplePlatform = (): boolean => {
   if (typeof navigator === 'undefined') return false;
@@ -11,6 +12,7 @@ export const LayoutUndoToast: React.FC = () => {
   const layoutUndoToast = useDashboardStore((s) => s.layoutUndoToast);
   const dismissLayoutUndoToast = useDashboardStore((s) => s.dismissLayoutUndoToast);
   const undoLayoutChange = useDashboardStore((s) => s.undoLayoutChange);
+  const isCanvasLocked = useDashboardStore((s) => isCanvasPinLocked(s.settings));
 
   useEffect(() => {
     if (!layoutUndoToast) return;
@@ -20,7 +22,7 @@ export const LayoutUndoToast: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [layoutUndoToast, dismissLayoutUndoToast]);
 
-  if (!layoutUndoToast) return null;
+  if (!layoutUndoToast || isCanvasLocked) return null;
 
   const shortcutHint = isApplePlatform() ? '⌘Z' : 'Ctrl+Z';
 

@@ -8,6 +8,8 @@ import {
   parseIngredient,
 } from '../../utils/ingredientAggregator';
 import { useMealStore } from '../../stores/useMealStore';
+import { useDashboardStore } from '../../store/dashboardStore';
+import { isCanvasPinLocked } from '../../utils/pinValidation';
 
 interface ShoppingListNoteBodyProps {
   note: StickyNoteItem;
@@ -62,11 +64,13 @@ export const ShoppingListNoteBody: React.FC<ShoppingListNoteBodyProps> = ({
     });
   }, [items, aisleOrder]);
 
+  const isCanvasLocked = useDashboardStore((s) => isCanvasPinLocked(s.settings));
   const checkedCount = useMemo(() => items.filter((i) => i.done).length, [items]);
   const uncheckedCount = items.length - checkedCount;
 
   const handleQuickAdd = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (isCanvasLocked) return;
     const raw = quickInput.trim();
     if (!raw) return;
 
@@ -107,6 +111,7 @@ export const ShoppingListNoteBody: React.FC<ShoppingListNoteBodyProps> = ({
 
   const handleClearChecked = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (isCanvasLocked) return;
     const remaining = items.filter((i) => !i.done);
     onUpdateItems(remaining);
   };
@@ -117,7 +122,8 @@ export const ShoppingListNoteBody: React.FC<ShoppingListNoteBodyProps> = ({
       data-no-drag="true"
       onPointerDown={(e) => e.stopPropagation()}
     >
-      {/* Inline Quick-Add Input + Clear Checked Pill */}
+      {/* Inline Quick-Add Input + Clear Checked Pill (hidden when canvas is locked) */}
+      {!isCanvasLocked && (
       <form
         onSubmit={handleQuickAdd}
         className="flex items-center gap-1"
@@ -160,6 +166,7 @@ export const ShoppingListNoteBody: React.FC<ShoppingListNoteBodyProps> = ({
           </button>
         )}
       </form>
+      )}
 
       {/* Aisle / Category Grouped Items */}
       {groupedSections.length === 0 ? (

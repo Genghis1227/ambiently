@@ -186,6 +186,18 @@ export function stripHomelabCredentialsFromConfig(config: Record<string, any>): 
   if (typeof next.haBaseUrl === 'string') {
     next.haBaseUrl = stripUrlUserinfo(next.haBaseUrl);
   }
+  if (next.homeAssistant && typeof next.homeAssistant === 'object' && !Array.isArray(next.homeAssistant)) {
+    const haCopy = { ...next.homeAssistant };
+    if (typeof haCopy.baseUrl === 'string') {
+      haCopy.baseUrl = stripUrlUserinfo(haCopy.baseUrl);
+    }
+    delete haCopy.accessToken;
+    delete haCopy.haAccessToken;
+    delete haCopy.token;
+    delete haCopy.bearerToken;
+    delete haCopy.apiToken;
+    next.homeAssistant = haCopy;
+  }
   if (Array.isArray(next.services)) {
     next.services = next.services.map((svc: any) => {
       if (!svc || typeof svc !== 'object') return svc;
@@ -233,7 +245,11 @@ export function sanitizeWidgetConfigForCloud(
     config && WIFI_SECRET_KEYS.some((key) => key !== 'security' && key in config)
   );
   const hasHomelabSecretKeys = Boolean(
-    config && HOMELAB_SECRET_KEYS.some((key) => key in config)
+    config &&
+      (HOMELAB_SECRET_KEYS.some((key) => key in config) ||
+        (config.homeAssistant &&
+          typeof config.homeAssistant === 'object' &&
+          !Array.isArray(config.homeAssistant)))
   );
   let next =
     widgetType === 'wifi_qr' || hasWifiKeys

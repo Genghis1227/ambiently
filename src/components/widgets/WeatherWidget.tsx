@@ -81,6 +81,14 @@ export const WeatherWidget: React.FC<WeatherWidgetProps> = ({
   const wasPausedRef = useRef(false);
   const lastFetchAtRef = useRef(0);
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadWeather = useCallback(
     async (forceRefresh = false) => {
       lastFetchAtRef.current = Date.now();
@@ -88,18 +96,22 @@ export const WeatherWidget: React.FC<WeatherWidgetProps> = ({
       const reqId = ++alertReqIdRef.current;
       void fetchWeatherAlerts(latitude, longitude, forceRefresh)
         .then((nextAlerts) => {
-          if (alertReqIdRef.current === reqId) {
+          if (mountedRef.current && alertReqIdRef.current === reqId) {
             setNwsAlerts(nextAlerts);
           }
         })
         .catch(() => {});
       try {
         const data = await fetchWeatherData(latitude, longitude, locationName, unit, forceRefresh);
-        setWeather(data);
+        if (mountedRef.current && alertReqIdRef.current === reqId) {
+          setWeather(data);
+        }
       } catch (err) {
         console.warn('Weather fetch error:', err);
       } finally {
-        setLoading(false);
+        if (mountedRef.current && alertReqIdRef.current === reqId) {
+          setLoading(false);
+        }
       }
     },
     [latitude, longitude, locationName, unit]

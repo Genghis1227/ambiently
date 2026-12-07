@@ -193,44 +193,81 @@ export function getCachedSportsGames(leagues: SportsLeagueId[]): SportsGame[] {
   return out;
 }
 
+const inFlightSportsRequests = new Map<
+  string,
+  Promise<{ games: SportsGame[]; isStaleCache: boolean }>
+>();
+
 export async function fetchSportsScoreboard(
   leagues: SportsLeagueId[],
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  maxAgeMs = 0
 ): Promise<{ games: SportsGame[]; isStaleCache: boolean }> {
   const resolved = resolveSportsLeagues(leagues);
-  const endpoint = `/api/sports?leagues=${encodeURIComponent(resolved.join(','))}`;
-
-  try {
-    const res = await fetch(endpoint, { signal });
-    if (!res.ok) {
-      throw new Error(`Sports API returned HTTP ${res.status}`);
-    }
-    const payload = (await res.json()) as { games?: SportsGame[] };
-    const games = Array.isArray(payload?.games) ? payload.games : [];
-
+  hydrateCacheFromStorage();
+  if (maxAgeMs > 0) {
     const nowMs = Date.now();
-    const byLeague = new Map<SportsLeagueId, SportsGame[]>();
+    const freshGames: SportsGame[] = [];
+    let allFresh = true;
     for (const lg of resolved) {
-      byLeague.set(lg, []);
+      const hit = memoryScoreboardCache.get(lg);
+      if (hit && nowMs - hit.savedAtMs < maxAgeMs) {
+        freshGames.push(...hit.games);
+      } else {
+        allFresh = false;
+        break;
+      }
     }
-    for (const game of games) {
-      const bucket = byLeague.get(game.league);
-      if (bucket) bucket.push(game);
+    if (allFresh) {
+      return { games: freshGames, isStaleCache: false };
     }
-    for (const [lg, lgGames] of byLeague.entries()) {
-      setCachedLeagueGames(lg, lgGames, nowMs);
-    }
-    persistCacheToStorage();
-
-    return { games, isStaleCache: false };
-  } catch (err: any) {
-    if (err?.name === 'AbortError') throw err;
-    const cached = getCachedSportsGames(resolved);
-    if (cached.length > 0) {
-      return { games: cached, isStaleCache: true };
-    }
-    throw err;
   }
+
+  const dedupeKey = resolved.join(',');
+  const existingInFlight = inFlightSportsRequests.get(dedupeKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const endpoint = `/api/sports?leagues=${encodeURIComponent(dedupeKey)}`;
+  const reqPromise = (async (): Promise<{ games: SportsGame[]; isStaleCache: boolean }> => {
+    try {
+      const res = await fetch(endpoint, { signal });
+      if (!res.ok) {
+        throw new Error(`Sports API returned HTTP ${res.status}`);
+      }
+      const payload = (await res.json()) as { games?: SportsGame[] };
+      const games = Array.isArray(payload?.games) ? payload.games : [];
+
+      const nowMs = Date.now();
+      const byLeague = new Map<SportsLeagueId, SportsGame[]>();
+      for (const lg of resolved) {
+        byLeague.set(lg, []);
+      }
+      for (const game of games) {
+        const bucket = byLeague.get(game.league);
+        if (bucket) bucket.push(game);
+      }
+      for (const [lg, lgGames] of byLeague.entries()) {
+        setCachedLeagueGames(lg, lgGames, nowMs);
+      }
+      persistCacheToStorage();
+
+      return { games, isStaleCache: false };
+    } catch (err: any) {
+      if (err?.name === 'AbortError') throw err;
+      const cached = getCachedSportsGames(resolved);
+      if (cached.length > 0) {
+        return { games: cached, isStaleCache: true };
+      }
+      throw err;
+    } finally {
+      inFlightSportsRequests.delete(dedupeKey);
+    }
+  })();
+
+  inFlightSportsRequests.set(dedupeKey, reqPromise);
+  return reqPromise;
 }
 
 export async function fetchLeagueTeams(

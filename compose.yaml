@@ -20,6 +20,9 @@ services:
       - AMBIENTLY_ALLOW_PRIVATE_FEEDS=${AMBIENTLY_ALLOW_PRIVATE_FEEDS:-false}
       # Optional: Shared secret required on `/api/*` requests when exposed via reverse proxy.
       - AMBIENTLY_API_KEY=${AMBIENTLY_API_KEY:-}
+      # Optional: Comma-separated hostnames (or host:port) allowed to access this self-hosted instance.
+      # Required if opening a private-feeds server under a public/custom domain name.
+      - AMBIENTLY_ALLOWED_HOSTS=${AMBIENTLY_ALLOWED_HOSTS:-}
       # Optional: Set to "true" only when running behind a trusted TLS reverse proxy (Caddy/Nginx/Cloudflare).
       - AMBIENTLY_TRUST_PROXY=${AMBIENTLY_TRUST_PROXY:-false}
     read_only: true

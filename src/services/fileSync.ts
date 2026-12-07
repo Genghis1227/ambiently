@@ -19,6 +19,13 @@ import { useKanbanStore } from '../stores/useKanbanStore';
 import { useRoutinesStore, pickMigratableRoutineWidget } from '../stores/useRoutinesStore';
 import { useCalendarEventsStore } from '../stores/useCalendarEventsStore';
 import { sanitizeCalendarEventsSnapshot } from '../utils/calendarEventsEngine';
+import {
+  sanitizeChoreEngineSnapshot,
+  sanitizeHouseholdProfilesSnapshot,
+  sanitizeKanbanEngineSnapshot,
+  sanitizeMealPlannerSnapshot,
+  sanitizeRoutinesSnapshot,
+} from '../utils/snapshotSanitize';
 import { resolveRoutineItems } from '../utils/routinesEngine';
 import type { KanbanEngineSnapshot } from '../types/kanban';
 import { inferCuratedCategoryId } from '../data/curatedScenery';
@@ -293,14 +300,11 @@ export async function restoreBackupToDatabase(
         ...payload.settings,
         id: 'global',
       });
-      // Keep this device's runtime night-mode state and external browser link policy intact
+      // Keep this device's runtime night-mode state and external browser link policy intact.
+      // Never accept PIN hashes, lock flags, or external link policies from imported backup JSON.
       settingsToSave.nightModeEnabled = Boolean(existingSettings?.nightModeEnabled);
       settingsToSave.externalBrowserLinksPolicy =
-        existingSettings?.externalBrowserLinksPolicy ||
-        settingsToSave.externalBrowserLinksPolicy ||
-        'auto';
-      // Clear PIN locks only when explicitly requested, or when neither backup nor device has an active PIN.
-      // Exported backups strip PIN hashes by design, so preserve the existing kiosk PIN when clearPinLock is false.
+        existingSettings?.externalBrowserLinksPolicy || 'auto';
       if (options?.clearPinLock) {
         settingsToSave.pinLockEnabled = false;
         settingsToSave.pinHash = null;
@@ -308,8 +312,6 @@ export async function restoreBackupToDatabase(
         settingsToSave.lockFullscreenKiosk = false;
         settingsToSave.lockSettingsAccess = true;
         settingsToSave.settingsPinOptOut = false;
-      } else if (settingsToSave.pinLockEnabled && settingsToSave.pinHash) {
-        settingsToSave = normalizePinLockSettings(settingsToSave).settings;
       } else if (existingSettings?.pinLockEnabled && existingSettings.pinHash) {
         settingsToSave.pinLockEnabled = true;
         settingsToSave.pinHash = existingSettings.pinHash;
@@ -375,42 +377,48 @@ export async function restoreBackupToDatabase(
 
     // 5. Restore Global Household Profiles if present
     if (Array.isArray(payload.profiles) && payload.profiles.length > 0) {
+      const safeProfiles = sanitizeHouseholdProfilesSnapshot(payload.profiles);
       await db.profiles.clear();
-      await db.profiles.bulkPut(payload.profiles);
+      if (safeProfiles.length > 0) {
+        await db.profiles.bulkPut(safeProfiles);
+      }
       await useProfileStore.getState().initProfileStore();
     }
 
     // 6. Restore Chores if present
-    if (payload.chores && payload.chores.id === 'household_chores') {
-      await db.chores.put(payload.chores);
+    const safeChores = sanitizeChoreEngineSnapshot(payload.chores);
+    if (safeChores) {
+      await db.chores.put(safeChores);
       await useChoreStore.getState().initChoreStore();
     }
 
     // 7. Restore Meals if present
-    if (payload.meals && payload.meals.id === 'household_meals') {
-      await db.meals.put(payload.meals);
+    const safeMeals = sanitizeMealPlannerSnapshot(payload.meals);
+    if (safeMeals) {
+      await db.meals.put(safeMeals);
       await useMealStore.getState().initMealStore();
     }
 
     // 8. Restore Kanban boards & cards if present
-    if (payload.kanban && payload.kanban.id === 'household_kanban') {
-      const snap = payload.kanban;
+    const safeKanban = sanitizeKanbanEngineSnapshot(payload.kanban);
+    if (safeKanban) {
       await db.transaction('rw', [db.kanbanBoards, db.kanbanCards, db.kanban], async () => {
         await Promise.all([db.kanbanBoards.clear(), db.kanbanCards.clear()]);
-        if (Array.isArray(snap.boards) && snap.boards.length > 0) {
-          await db.kanbanBoards.bulkPut(snap.boards);
+        if (safeKanban.boards.length > 0) {
+          await db.kanbanBoards.bulkPut(safeKanban.boards);
         }
-        if (Array.isArray(snap.cards) && snap.cards.length > 0) {
-          await db.kanbanCards.bulkPut(snap.cards);
+        if (safeKanban.cards.length > 0) {
+          await db.kanbanCards.bulkPut(safeKanban.cards);
         }
-        await db.kanban.put(snap);
+        await db.kanban.put(safeKanban);
       });
       await useKanbanStore.getState().initKanbanStore();
     }
 
     // 9. Restore Household Routines (or migrate legacy per-widget routines snapshot)
-    if (payload.routines && payload.routines.id === 'household_routines') {
-      await db.routines.put(payload.routines);
+    const safeRoutines = sanitizeRoutinesSnapshot(payload.routines);
+    if (safeRoutines) {
+      await db.routines.put(safeRoutines);
       await useRoutinesStore.getState().initRoutinesStore();
     } else if (Array.isArray(payload.widgets)) {
       const legacyRoutineWidget = pickMigratableRoutineWidget(payload.widgets);

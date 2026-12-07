@@ -78,13 +78,23 @@ function isBoilerplateStub(text: string): boolean {
   return BOILERPLATE_STUB_PATTERNS.some((re) => re.test(trimmed)) && trimmed.length < 1200;
 }
 
-async function fetchPageWithFallback(normalizedUrl: string): Promise<ExternalFetchResult> {
+const MAX_READER_TOTAL_MS = 18_000;
+
+async function fetchPageWithFallback(
+  normalizedUrl: string,
+  signal?: AbortSignal
+): Promise<ExternalFetchResult> {
+  const deadlineMs = Date.now() + MAX_READER_TOTAL_MS;
   let lastRes: ExternalFetchResult | null = null;
   for (const ua of PRIMARY_READER_USER_AGENTS) {
+    if (signal?.aborted) break;
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 1000) break;
     try {
       const res = await fetchExternal(normalizedUrl, {
         maxBytes: 10 * 1024 * 1024, // 10 MB cap
-        timeoutMs: 12_000,
+        timeoutMs: Math.min(12_000, remainingMs),
+        signal,
         headers: {
           'User-Agent': ua,
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -107,15 +117,23 @@ async function fetchPageWithFallback(normalizedUrl: string): Promise<ExternalFet
 }
 
 function sanitizeArticleHtml(rawHtml: string): string {
-  return rawHtml
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, '')
-    .replace(/<svg\b[^<]*(?:(?!<\/svg>)<[^<]*)*<\/svg>/gi, '')
-    .replace(/<source\b[^>]*>/gi, '')
-    .replace(/\s+style="[^"]*"/gi, '')
-    .replace(/\s+style='[^']*'/gi, '')
-    .replace(/\s+on[a-z]+="[^"]*"/gi, '')
-    .replace(/\s+on[a-z]+='[^']*'/gi, '');
+  if (!rawHtml) return '';
+  const { document } = parseHTML(`<div id="__ambiently_reader_root__">${rawHtml}</div>`);
+  const root = document.getElementById('__ambiently_reader_root__');
+  if (!root) return '';
+  for (const el of Array.from(root.querySelectorAll('script, style, svg, source')) as any[]) {
+    el.remove();
+  }
+  for (const el of Array.from(root.querySelectorAll('*')) as any[]) {
+    const attrs = Array.from(el.attributes || []) as Array<{ name: string }>;
+    for (const attr of attrs) {
+      const lower = attr.name.toLowerCase();
+      if (lower === 'style' || lower.startsWith('on')) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  }
+  return root.innerHTML;
 }
 
 export async function onRequestGet(context: PagesContext): Promise<Response> {
@@ -138,7 +156,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
   }
 
   try {
-    const fetchRes = await fetchPageWithFallback(normalizedUrl);
+    const fetchRes = await fetchPageWithFallback(normalizedUrl, context.request.signal);
 
     if (!fetchRes.ok) {
       return new Response(
@@ -147,6 +165,21 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
         }),
         {
           status: fetchRes.status >= 400 && fetchRes.status < 600 ? fetchRes.status : 502,
+          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
+        }
+      );
+    }
+
+    if (
+      fetchRes.contentType &&
+      !/\b(?:text\/html|application\/xhtml\+xml|text\/plain)\b/i.test(fetchRes.contentType)
+    ) {
+      return new Response(
+        JSON.stringify({
+          error: `Reader View only supports HTML pages (received ${fetchRes.contentType.split(';')[0] || 'non-HTML content'}).`,
+        }),
+        {
+          status: 415,
           headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
         }
       );
@@ -271,22 +304,28 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
         '';
       const srcset = img.getAttribute('srcset') || img.getAttribute('data-srcset') || '';
 
-      if ((!src || src.startsWith('data:')) && srcset) {
+      if ((!src || /^data:/i.test(src.trim())) && srcset) {
         const candidates = parseSrcsetUrls(srcset);
         if (candidates.length > 0) {
           src = candidates[candidates.length - 1];
         }
       }
 
-      if (!src || src.startsWith('data:')) {
+      if (!src || /^data:/i.test(src.trim())) {
         img.remove();
         continue;
       }
 
       try {
-        img.setAttribute('src', new URL(src, finalUrl).href);
+        const safeImgUrl = sanitizeExternalHttpUrl(new URL(src, finalUrl).href);
+        if (!safeImgUrl) {
+          img.remove();
+          continue;
+        }
+        img.setAttribute('src', safeImgUrl);
       } catch {
-        // Keep original src
+        img.remove();
+        continue;
       }
       img.removeAttribute('srcset');
       img.removeAttribute('data-srcset');

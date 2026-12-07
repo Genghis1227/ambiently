@@ -73,7 +73,7 @@ export const TimerWidget: React.FC<TimerWidgetProps> = ({
 
   const hasRunning = timers.some((t) => t.status === 'running');
   const hasCompleted = timers.some((t) => t.status === 'completed');
-  const nowDate = useSharedClock(hasRunning || hasCompleted ? 'second' : '10s', !isCanvasOccluded);
+  const nowDate = useSharedClock('second', !isCanvasOccluded && (hasRunning || hasCompleted));
   const nowMs = nowDate.getTime() > 0 ? nowDate.getTime() : Date.now();
 
   const [panelMode, setPanelMode] = useState<TimerPanelMode>('closed');

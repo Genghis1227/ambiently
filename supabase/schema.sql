@@ -408,10 +408,11 @@ begin
     return null;
   end if;
 
-  -- 1. Member limit on invitation insert (an index-only count)
+  -- 1. Member limit on invitation insert (serialized per board to close concurrent insert races)
   if tg_table_name = 'dashboard_members' and tg_op = 'INSERT' then
-    execute format('select array_agg(distinct %I) from new_rows', board_column) into boards;
+    execute format('select array_agg(distinct %1$I order by %1$I) from new_rows', board_column) into boards;
     foreach board in array coalesce(boards, '{}') loop
+      perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('ambiently_board_limit:' || board));
       if (select count(*) from public.dashboard_members where dashboard_id = board) > private.board_limit_members() then
         raise sqlstate 'PGRST' using
           message = json_build_object(
@@ -430,10 +431,10 @@ begin
   -- arrive uncompressed, so the new size is read from the table as stored, like the old size. Sizes
   -- are read per column, which doesn't fetch large values (see row_size_expression).
   if tg_op = 'INSERT' then
-    execute format('select array_agg(distinct %I) from new_rows', board_column) into boards;
+    execute format('select array_agg(distinct %1$I order by %1$I) from new_rows', board_column) into boards;
   else
     execute format(
-      'select array_agg(n.board) from '
+      'select array_agg(n.board order by n.board) from '
       || '(select r.%1$I as board, sum(%4$s) as size from new_rows r join public.%2$I t on %3$s group by 1) n '
       || 'left join (select r.%1$I as board, sum(%5$s) as size from old_rows r group by 1) o '
       || 'using (board) where n.size > coalesce(o.size, 0)',
@@ -444,8 +445,9 @@ begin
       private.row_size_expression(tg_table_name, 'r')) into boards;
   end if;
 
-  -- 3. Whether those boards are now over the limit
+  -- 3. Whether those boards are now over the limit (serialized per board to prevent TOCTOU overshoot)
   foreach board in array coalesce(boards, '{}') loop
+    perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('ambiently_board_limit:' || board));
     select * into usage from private.board_usage(board);
     if usage.bytes > allowed then
       raise sqlstate 'PGRST' using
@@ -608,6 +610,7 @@ create or replace function private.strip_plex_tokens_from_config() returns trigg
 language plpgsql set search_path = '' as $$
 declare
   cleaned_services jsonb;
+  cleaned_cameras jsonb;
 begin
   if new.config::text ~* 'x-plex-token=' then
     new.config := regexp_replace(
@@ -633,18 +636,35 @@ begin
       select 1
       from pg_catalog.jsonb_array_elements(new.config->'services') elem
       where pg_catalog.jsonb_typeof(elem) = 'object'
-        and elem ?| array['token', 'headers', 'accessToken', 'bearerToken', 'apiToken']
+        and elem ?| array['token', 'headers', 'accessToken', 'bearerToken', 'apiToken', 'username', 'password']
     ) then
       select pg_catalog.jsonb_agg(
         case
           when pg_catalog.jsonb_typeof(elem) = 'object' then
-            elem - array['token', 'headers', 'accessToken', 'bearerToken', 'apiToken']
+            elem - array['token', 'headers', 'accessToken', 'bearerToken', 'apiToken', 'username', 'password']
           else elem
         end
       )
       into cleaned_services
       from pg_catalog.jsonb_array_elements(new.config->'services') elem;
       new.config := pg_catalog.jsonb_set(new.config, '{services}', coalesce(cleaned_services, '[]'::jsonb), false);
+    end if;
+    if pg_catalog.jsonb_typeof(new.config->'cameras') = 'array' and exists (
+      select 1
+      from pg_catalog.jsonb_array_elements(new.config->'cameras') elem
+      where pg_catalog.jsonb_typeof(elem) = 'object'
+        and elem ?| array['token', 'headers', 'accessToken', 'bearerToken', 'apiToken', 'username', 'password']
+    ) then
+      select pg_catalog.jsonb_agg(
+        case
+          when pg_catalog.jsonb_typeof(elem) = 'object' then
+            elem - array['token', 'headers', 'accessToken', 'bearerToken', 'apiToken', 'username', 'password']
+          else elem
+        end
+      )
+      into cleaned_cameras
+      from pg_catalog.jsonb_array_elements(new.config->'cameras') elem;
+      new.config := pg_catalog.jsonb_set(new.config, '{cameras}', coalesce(cleaned_cameras, '[]'::jsonb), false);
     end if;
   end if;
   return new;
@@ -684,6 +704,14 @@ where config::text ~* 'x-plex-token='
          case when pg_catalog.jsonb_typeof(config->'services') = 'array' then config->'services' else '[]'::jsonb end
        ) elem
        where pg_catalog.jsonb_typeof(elem) = 'object'
-         and elem ?| array['token', 'headers', 'accessToken', 'bearerToken', 'apiToken']
+         and elem ?| array['token', 'headers', 'accessToken', 'bearerToken', 'apiToken', 'username', 'password']
+     )
+     or exists (
+       select 1
+       from pg_catalog.jsonb_array_elements(
+         case when pg_catalog.jsonb_typeof(config->'cameras') = 'array' then config->'cameras' else '[]'::jsonb end
+       ) elem
+       where pg_catalog.jsonb_typeof(elem) = 'object'
+         and elem ?| array['token', 'headers', 'accessToken', 'bearerToken', 'apiToken', 'username', 'password']
      )
    ));

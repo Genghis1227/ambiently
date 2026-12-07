@@ -34,9 +34,16 @@ const SANDBOXED_PAGE_HEADERS: Record<string, string> = {
 };
 
 function htmlResponse(html: string, status: number, extra: Record<string, string> = {}): Response {
+  const defaultErrorCache: Record<string, string> =
+    status >= 400 && !('Cache-Control' in extra) ? { 'Cache-Control': 'private, no-store' } : {};
   return new Response(html, {
     status,
-    headers: { 'Content-Type': 'text/html; charset=utf-8', ...SANDBOXED_PAGE_HEADERS, ...extra },
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      ...SANDBOXED_PAGE_HEADERS,
+      ...defaultErrorCache,
+      ...extra,
+    },
   });
 }
 
@@ -118,13 +125,18 @@ const WEB_PROXY_USER_AGENTS = [
   'Ambiently-Display/1.0 (+https://dashboard.trinhism.com)',
 ];
 
-async function fetchPageWithFallback(normalizedUrl: string): Promise<ExternalFetchResult> {
+async function fetchPageWithFallback(
+  normalizedUrl: string,
+  signal?: AbortSignal
+): Promise<ExternalFetchResult> {
   let lastRes: ExternalFetchResult | null = null;
   for (const ua of WEB_PROXY_USER_AGENTS) {
+    if (signal?.aborted) break;
     try {
       const res = await fetchExternal(normalizedUrl, {
         maxBytes: 15 * 1024 * 1024, // 15 MB cap
         timeoutMs: 12_000,
+        signal,
         headers: {
           'User-Agent': ua,
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -152,6 +164,8 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
 
   const urlObj = new URL(context.request.url);
   const targetUrl = urlObj.searchParams.get('url');
+  const rawNavNonce = (urlObj.searchParams.get('navNonce') || '').trim();
+  const navNonce = /^[a-zA-Z0-9_-]{8,64}$/.test(rawNavNonce) ? rawNavNonce : '';
 
   if (!targetUrl) {
     return htmlResponse(
@@ -166,7 +180,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
   }
 
   try {
-    const fetchRes = await fetchPageWithFallback(normalizedUrl);
+    const fetchRes = await fetchPageWithFallback(normalizedUrl, context.request.signal);
 
     if (!fetchRes.ok) {
       return htmlResponse(
@@ -227,15 +241,17 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     let html = fetchRes.text;
     const finalUrl = fetchRes.url || normalizedUrl;
     const expectedHostOrigin = JSON.stringify(urlObj.origin).replace(/</g, '\\u003c');
+    const safeNavNonceJson = JSON.stringify(navNonce).replace(/</g, '\\u003c');
 
     // Prepare injected base tag & anti-frame-buster script.
-    // Link clicks post the target URL to the Ambiently parent modal so every proxy load stays
-    // strictly Sec-Fetch-Site: same-origin.
+    // Link clicks post the target URL (and per-load nonce) to the Ambiently parent modal so every
+    // proxy load stays strictly Sec-Fetch-Site: same-origin and untrusted page scripts cannot forge clicks.
     const injectedCode = `
   <base href="${escapeHtml(finalUrl)}">
   <script>
     (function() {
       var realParent = null;
+      var navNonce = ${safeNavNonceJson};
       try { realParent = window.parent; } catch (e) {}
       try {
         Object.defineProperty(window, 'top', { get: function() { return window.self; } });
@@ -246,6 +262,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       } catch (e) {}
 
       document.addEventListener('click', function(e) {
+        if (!e.isTrusted) return;
         var a = e.target && e.target.closest('a');
         if (!a) return;
         var href = a.getAttribute('href');
@@ -255,7 +272,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
           if ((abs.startsWith('http://') || abs.startsWith('https://')) && realParent) {
             e.preventDefault();
             e.stopPropagation();
-            realParent.postMessage({ type: 'ambiently:web-proxy-navigate', url: abs }, ${expectedHostOrigin});
+            realParent.postMessage({ type: 'ambiently:web-proxy-navigate', url: abs, nonce: navNonce }, ${expectedHostOrigin});
           }
         } catch (err) {}
       }, true);
