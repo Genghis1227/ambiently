@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.8.16] - 2026-12-06
+
+### Security
+- **Self-Hosted DNS-Rebinding Protection for Home Network APIs (`server/index.ts`, `functions/_shared/fetchExternal.ts`, `functions/api/homelab.ts`, `functions/api/ical.ts`, `HomelabWidget.tsx`, `NowPlayingWidget.tsx`, `Phase5WidgetSettingsPanel.tsx`):** Gated home-network access under `AMBIENTLY_ALLOW_PRIVATE_FEEDS=true` per request via `AsyncLocalStorage` (`mayReachHomeNetwork` / `setHomeNetworkGate`) so LAN endpoints, HA controls, camera snapshots, and LAN feeds work only when opened by IP literal, single-label hostname, or private suffix (`.local`, `.lan`, `.home.arpa`, `.internal`, etc.) unless listed in `AMBIENTLY_ALLOWED_HOSTS` or authenticated with `AMBIENTLY_API_KEY`; surfaced `lanBlockedByHost` UI hints; validated `/api/ical` URLs before checking server caches and partitioned `cacheKeyHash` by `isHomeNetworkAllowed()` to close cache and split-horizon bypasses; tightened `mayReachHomeNetwork` allowlist checks and rejected missing `Host` headers in `handleApiRoute` with `400`.
+
 ## [0.8.15] - 2026-12-05
 
 ### Security
