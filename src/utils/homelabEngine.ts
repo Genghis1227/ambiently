@@ -292,8 +292,7 @@ export function resolveHomeAssistantEntities(raw: unknown): HomeAssistantEntityT
         : inferIconHintFromEntityId(entityId),
       enabled: item.enabled !== false,
       allowControl: supportsControl && Boolean(item.allowControl),
-      requirePin:
-        typeof item.requirePin === 'boolean' ? item.requirePin : sensitive,
+      requirePin: sensitive || Boolean(item.requirePin),
     });
   }
 
@@ -491,9 +490,7 @@ export function formatHomeAssistantEntityReading(
   const supportedActions = getControllableHaActions(target.entityId);
   const controllable = Boolean(target.allowControl && supportedActions.length > 0);
   const requiresPin =
-    typeof target.requirePin === 'boolean'
-      ? target.requirePin
-      : isSensitiveHomeAssistantEntity(target.entityId);
+    isSensitiveHomeAssistantEntity(target.entityId) || Boolean(target.requirePin);
 
   return {
     id: target.id,

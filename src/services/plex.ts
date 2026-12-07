@@ -367,12 +367,13 @@ export async function getPlexPhotoLibraries(
   includeAll = true
 ): Promise<PlexLibrarySection[]> {
   const cleanUri = serverUri.replace(/\/$/, '');
-  const url = `${cleanUri}/library/sections?X-Plex-Token=${encodeURIComponent(serverAccessToken)}`;
+  const url = `${cleanUri}/library/sections`;
 
   const res = await fetch(url, {
     method: 'GET',
     headers: {
       Accept: 'application/json',
+      'X-Plex-Token': serverAccessToken,
     },
   });
 
@@ -428,7 +429,7 @@ export function sanitizePlexKeySegment(raw: string, label = 'key'): string {
 export function buildPlexItemUrl(
   cleanUri: string,
   key: string,
-  tokenParam: string,
+  tokenParam = '',
   fallbackSectionKey?: string
 ): string | null {
   let baseOrigin: string;
@@ -448,7 +449,7 @@ export function buildPlexItemUrl(
   }
 
   const detailParam = 'includeDetails=1&includeAdvanced=1&checkFiles=1';
-  const combinedParam = `${detailParam}&${tokenParam}`;
+  const combinedParam = tokenParam ? `${detailParam}&${tokenParam}` : detailParam;
 
   if (/^https?:\/\//i.test(trimmedKey)) {
     try {
@@ -532,7 +533,7 @@ function getPlexDirectoryTargetKey(item: any): string | null {
 async function enrichPlexPhotoItemsWithParts(
   items: any[],
   cleanUri: string,
-  tokenParam: string
+  serverAccessToken: string
 ): Promise<any[]> {
   const needsEnrichment = items.filter(
     (item) =>
@@ -549,6 +550,10 @@ async function enrichPlexPhotoItemsWithParts(
 
   const resolvedMap = new Map<string, any>();
   const BATCH_SIZE = 50;
+  const authHeaders = {
+    Accept: 'application/json',
+    'X-Plex-Token': serverAccessToken,
+  };
 
   for (let i = 0; i < needsEnrichment.length; i += BATCH_SIZE) {
     const batch = needsEnrichment.slice(i, i + BATCH_SIZE);
@@ -557,8 +562,8 @@ async function enrichPlexPhotoItemsWithParts(
       .join(',');
 
     try {
-      const batchUrl = `${cleanUri}/library/metadata/${ids}?includeDetails=1&checkFiles=1&${tokenParam}`;
-      const res = await fetch(batchUrl, { headers: { Accept: 'application/json' } });
+      const batchUrl = `${cleanUri}/library/metadata/${ids}?includeDetails=1&checkFiles=1`;
+      const res = await fetch(batchUrl, { headers: authHeaders });
       if (res.ok) {
         const data = await res.json();
         const metadata = data.MediaContainer?.Metadata || [];
@@ -573,8 +578,8 @@ async function enrichPlexPhotoItemsWithParts(
           batch.map(async (item) => {
             try {
               const safeRatingKey = sanitizePlexKeySegment(String(item.ratingKey), 'ratingKey');
-              const singleUrl = `${cleanUri}/library/metadata/${safeRatingKey}?includeDetails=1&checkFiles=1&${tokenParam}`;
-              const sRes = await fetch(singleUrl, { headers: { Accept: 'application/json' } });
+              const singleUrl = `${cleanUri}/library/metadata/${safeRatingKey}?includeDetails=1&checkFiles=1`;
+              const sRes = await fetch(singleUrl, { headers: authHeaders });
               if (sRes.ok) {
                 const sData = await sRes.json();
                 const meta = sData.MediaContainer?.Metadata?.[0];
@@ -593,8 +598,8 @@ async function enrichPlexPhotoItemsWithParts(
         batch.map(async (item) => {
           try {
             const safeRatingKey = sanitizePlexKeySegment(String(item.ratingKey), 'ratingKey');
-            const singleUrl = `${cleanUri}/library/metadata/${safeRatingKey}?includeDetails=1&checkFiles=1&${tokenParam}`;
-            const sRes = await fetch(singleUrl, { headers: { Accept: 'application/json' } });
+            const singleUrl = `${cleanUri}/library/metadata/${safeRatingKey}?includeDetails=1&checkFiles=1`;
+            const sRes = await fetch(singleUrl, { headers: authHeaders });
             if (sRes.ok) {
               const sData = await sRes.json();
               const meta = sData.MediaContainer?.Metadata?.[0];
@@ -739,14 +744,17 @@ export async function getPlexSectionFolders(
 ): Promise<PlexFolderItem[]> {
   const cleanUri = serverUri.replace(/\/$/, '');
   const safeSectionKey = sanitizePlexKeySegment(sectionKey, 'sectionKey');
-  const tokenParam = `X-Plex-Token=${encodeURIComponent(serverAccessToken)}`;
+  const authHeaders = {
+    Accept: 'application/json',
+    'X-Plex-Token': serverAccessToken,
+  };
   const folders: PlexFolderItem[] = [];
   const seenKeys = new Set<string>();
 
   // 1. Try folder hierarchy endpoint: /library/sections/{id}/folder
   try {
-    const folderRes = await fetch(`${cleanUri}/library/sections/${safeSectionKey}/folder?${tokenParam}`, {
-      headers: { Accept: 'application/json' },
+    const folderRes = await fetch(`${cleanUri}/library/sections/${safeSectionKey}/folder`, {
+      headers: authHeaders,
     });
     if (folderRes.ok) {
       const folderData = await folderRes.json();
@@ -766,8 +774,8 @@ export async function getPlexSectionFolders(
 
         const subItems: PlexFolderItem[] = [];
         try {
-          const childUrl = buildPlexItemUrl(cleanUri, rootKey, tokenParam, safeSectionKey);
-          const childRes = childUrl ? await fetch(childUrl, { headers: { Accept: 'application/json' } }) : null;
+          const childUrl = buildPlexItemUrl(cleanUri, rootKey, '', safeSectionKey);
+          const childRes = childUrl ? await fetch(childUrl, { headers: authHeaders }) : null;
           if (childRes?.ok) {
             const childData = await childRes.json();
             const childEntries = getContainerEntries(childData).filter(isPlexDirectoryItem);
@@ -815,8 +823,8 @@ export async function getPlexSectionFolders(
   // 2. Also try albums endpoint if no folders found or to complement: /library/sections/{id}/all?type=14
   if (folders.length === 0) {
     try {
-      const albumRes = await fetch(`${cleanUri}/library/sections/${safeSectionKey}/all?type=14&${tokenParam}`, {
-        headers: { Accept: 'application/json' },
+      const albumRes = await fetch(`${cleanUri}/library/sections/${safeSectionKey}/all?type=14`, {
+        headers: authHeaders,
       });
       if (albumRes.ok) {
         const albumData = await albumRes.json();
@@ -851,10 +859,12 @@ export async function getPlexSectionYears(
 ): Promise<number[]> {
   const cleanUri = serverUri.replace(/\/$/, '');
   const safeSectionKey = sanitizePlexKeySegment(sectionKey, 'sectionKey');
-  const tokenParam = `X-Plex-Token=${encodeURIComponent(serverAccessToken)}`;
   try {
-    const res = await fetch(`${cleanUri}/library/sections/${safeSectionKey}/year?${tokenParam}`, {
-      headers: { Accept: 'application/json' },
+    const res = await fetch(`${cleanUri}/library/sections/${safeSectionKey}/year`, {
+      headers: {
+        Accept: 'application/json',
+        'X-Plex-Token': serverAccessToken,
+      },
     });
     if (res.ok) {
       const data = await res.json();
@@ -883,12 +893,15 @@ export async function getPlexSectionTotalPhotos(
 ): Promise<number | null> {
   const cleanUri = serverUri.replace(/\/$/, '');
   const safeSectionKey = sanitizePlexKeySegment(sectionKey, 'sectionKey');
-  const tokenParam = `X-Plex-Token=${encodeURIComponent(serverAccessToken)}`;
+  const authHeaders = {
+    Accept: 'application/json',
+    'X-Plex-Token': serverAccessToken,
+  };
   try {
     // Request container size 1 so Plex computes totalSize for pagination without sending photos
     const res = await fetch(
-      `${cleanUri}/library/sections/${safeSectionKey}/all?type=13&X-Plex-Container-Start=0&X-Plex-Container-Size=1&${tokenParam}`,
-      { headers: { Accept: 'application/json' } }
+      `${cleanUri}/library/sections/${safeSectionKey}/all?type=13&X-Plex-Container-Start=0&X-Plex-Container-Size=1`,
+      { headers: authHeaders }
     );
     if (res.ok) {
       const data = await res.json();
@@ -900,8 +913,8 @@ export async function getPlexSectionTotalPhotos(
 
     // Fallback: check section /all without type filter
     const fallbackRes = await fetch(
-      `${cleanUri}/library/sections/${safeSectionKey}/all?X-Plex-Container-Start=0&X-Plex-Container-Size=1&${tokenParam}`,
-      { headers: { Accept: 'application/json' } }
+      `${cleanUri}/library/sections/${safeSectionKey}/all?X-Plex-Container-Start=0&X-Plex-Container-Size=1`,
+      { headers: authHeaders }
     );
     if (fallbackRes.ok) {
       const fbData = await fallbackRes.json();
@@ -937,7 +950,10 @@ export async function getPlexPhotosFromSection(
 ): Promise<PhotoItem[]> {
   const cleanUri = serverUri.replace(/\/$/, '');
   const safeSectionKey = sanitizePlexKeySegment(sectionKey, 'sectionKey');
-  const tokenParam = `X-Plex-Token=${encodeURIComponent(serverAccessToken)}`;
+  const authHeaders = {
+    Accept: 'application/json',
+    'X-Plex-Token': serverAccessToken,
+  };
 
   const options: PlexScanOptions =
     typeof maxPhotosOrOptions === 'number'
@@ -1010,10 +1026,10 @@ export async function getPlexPhotosFromSection(
     while (hasMorePages && (isUnlimited || photos.length < maxPhotos)) {
       if (signal?.aborted) break;
 
-      const pageUrl = `${cleanUri}/library/sections/${safeSectionKey}/all?type=13&includeDetails=1&includeAdvanced=1&checkFiles=1${filterParams}${sortParam}&X-Plex-Container-Start=${offset}&X-Plex-Container-Size=${PAGE_SIZE}&${tokenParam}`;
+      const pageUrl = `${cleanUri}/library/sections/${safeSectionKey}/all?type=13&includeDetails=1&includeAdvanced=1&checkFiles=1${filterParams}${sortParam}&X-Plex-Container-Start=${offset}&X-Plex-Container-Size=${PAGE_SIZE}`;
       try {
         const res = await fetch(pageUrl, {
-          headers: { Accept: 'application/json' },
+          headers: authHeaders,
           signal,
         });
         if (!res.ok) {
@@ -1046,7 +1062,7 @@ export async function getPlexPhotosFromSection(
         // Enrich first batch if needed for full part paths
         if (offset === 0 && leafCandidates.length > 0 && photos.length < 50) {
           try {
-            const enrichedLeaves = await enrichPlexPhotoItemsWithParts(leafCandidates.slice(0, 50), cleanUri, tokenParam);
+            const enrichedLeaves = await enrichPlexPhotoItemsWithParts(leafCandidates.slice(0, 50), cleanUri, serverAccessToken);
             for (const item of enrichedLeaves) {
               const photo = extractPlexPhotoItem(item, cleanUri, options.minYear, options.maxYear);
               if (photo) addPhoto(photo);
@@ -1107,10 +1123,10 @@ export async function getPlexPhotosFromSection(
       if (visitedDirectoryKeys.has(key)) return null;
       visitedDirectoryKeys.add(key);
 
-      const targetUrl = buildPlexItemUrl(cleanUri, key, tokenParam, safeSectionKey);
+      const targetUrl = buildPlexItemUrl(cleanUri, key, '', safeSectionKey);
       if (!targetUrl) return null;
       try {
-        const res = await fetch(targetUrl, { headers: { Accept: 'application/json' }, signal });
+        const res = await fetch(targetUrl, { headers: authHeaders, signal });
         if (!res.ok) return null;
         const data = await res.json();
         return { data, depth };

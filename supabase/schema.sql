@@ -18,6 +18,10 @@ create table if not exists public.dashboards (
 );
 
 alter table public.dashboards add column if not exists invite_code text unique;
+update public.dashboards set title = left(title, 120) where char_length(title) > 120;
+alter table public.dashboards drop constraint if exists dashboards_title_length_check;
+alter table public.dashboards add constraint dashboards_title_length_check
+  check (char_length(title) <= 120);
 
 -- 2. Dashboard Members (Multi-User Collaboration)
 -- A row is an invitation until the invited person sets accepted_at. Only then does it grant access.
@@ -232,6 +236,7 @@ language sql stable security definer set search_path = '' as $$
   where private.is_me(m.user_id, m.email)
   and d.user_id <> auth.uid()
   order by m.created_at
+  limit 50
 $$;
 
 revoke all on all functions in schema private from public, anon;
@@ -350,10 +355,30 @@ end $$;
 -- To see how big each board is:
 --   select id, pg_size_pretty(u.bytes), u.members from public.dashboards, private.board_usage(id) u order by u.bytes desc;
 create or replace function private.board_limit_bytes() returns bigint
-language sql immutable set search_path = '' as $$ select (100 * 1024 * 1024)::bigint $$;
+language sql immutable set search_path = '' as $$ select (25 * 1024 * 1024)::bigint $$;
 
 create or replace function private.board_limit_members() returns bigint
 language sql immutable set search_path = '' as $$ select 50::bigint $$;
+
+create or replace function private.recipient_pending_invite_limit() returns bigint
+language sql immutable set search_path = '' as $$ select 20::bigint $$;
+
+create or replace function private.count_pending_invitations_for_email(target_email text) returns bigint
+language plpgsql stable security definer set search_path = '' as $$
+declare
+  pending_count bigint;
+begin
+  if (current_user = 'authenticated' or pg_catalog.current_setting('role', true) = 'authenticated')
+     and pg_catalog.pg_trigger_depth() = 0 then
+    raise exception 'Not authorized to inspect invitation counts' using errcode = '42501';
+  end if;
+  select count(*)::bigint
+  into pending_count
+  from public.dashboard_members m
+  where m.email = lower(trim(target_email))
+    and m.accepted_at is null;
+  return coalesce(pending_count, 0);
+end $$;
 
 -- An expression adding up the space a row of a public table takes, for the given row alias: 24 bytes
 -- for the row header, plus each column as stored (compressed). Sizing each column, not the whole row,
@@ -374,6 +399,10 @@ declare
   t text;
   part bigint;
 begin
+  if (current_user = 'authenticated' or pg_catalog.current_setting('role', true) = 'authenticated')
+     and not private.can_read_dashboard(target) then
+    raise exception 'Not authorized to inspect board usage' using errcode = '42501';
+  end if;
   bytes := 0;
   -- Every table that holds board data. schema.sql, phase1_profiles_chores_meals.sql,
   -- kanban_boards_and_cards.sql and 20261117_board_limit_counts_every_table.sql all define this
@@ -401,6 +430,8 @@ declare
   board_column text := case when tg_table_name = 'dashboards' then 'id' else 'dashboard_id' end;
   boards text[];
   board text;
+  recipient_emails text[];
+  recipient_email text;
   usage record;
   allowed bigint := private.board_limit_bytes() + case when tg_op = 'UPDATE' then 1024 * 1024 else 0 end;
 begin
@@ -408,7 +439,7 @@ begin
     return null;
   end if;
 
-  -- 1. Member limit on invitation insert (serialized per board to close concurrent insert races)
+  -- 1. Member limit and per-recipient pending invitation cap on invitation insert
   if tg_table_name = 'dashboard_members' and tg_op = 'INSERT' then
     execute format('select array_agg(distinct %1$I order by %1$I) from new_rows', board_column) into boards;
     foreach board in array coalesce(boards, '{}') loop
@@ -422,6 +453,27 @@ begin
             'details', null,
             'hint', 'Remove a member or invitation first.')::text,
           detail = json_build_object('status', 413, 'headers', json_build_object())::text;
+      end if;
+    end loop;
+
+    select array_agg(distinct lower(trim(r.email)) order by lower(trim(r.email)))
+    into recipient_emails
+    from new_rows r
+    where r.accepted_at is null and r.email is not null;
+
+    foreach recipient_email in array coalesce(recipient_emails, '{}') loop
+      perform pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtext('ambiently_recipient_invite_limit:' || recipient_email)
+      );
+      if private.count_pending_invitations_for_email(recipient_email) > private.recipient_pending_invite_limit() then
+        raise sqlstate 'PGRST' using
+          message = json_build_object(
+            'code', 'recipient_invites_full',
+            'message', format('This email already has %s pending board invitations, the most allowed at once.',
+              private.recipient_pending_invite_limit()),
+            'details', null,
+            'hint', 'Wait for existing invitations to be accepted or declined before sending more.')::text,
+          detail = json_build_object('status', 429, 'headers', json_build_object())::text;
       end if;
     end loop;
   end if;
@@ -466,11 +518,15 @@ end $$;
 
 revoke all on function private.board_limit_bytes() from public, anon;
 revoke all on function private.board_limit_members() from public, anon;
+revoke all on function private.recipient_pending_invite_limit() from public, anon;
+revoke all on function private.count_pending_invitations_for_email(text) from public, anon;
 revoke all on function private.row_size_expression(text, text) from public, anon;
 revoke all on function private.board_usage(text) from public, anon;
 revoke all on function private.check_board_limits() from public, anon;
 grant execute on function private.board_limit_bytes() to authenticated;
 grant execute on function private.board_limit_members() to authenticated;
+grant execute on function private.recipient_pending_invite_limit() to authenticated;
+grant execute on function private.count_pending_invitations_for_email(text) to authenticated;
 grant execute on function private.row_size_expression(text, text) to authenticated;
 grant execute on function private.board_usage(text) to authenticated;
 
