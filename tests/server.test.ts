@@ -9,9 +9,11 @@ import {
   checkPublicHttpsUrl,
   ExternalFetchError,
   isHomeNetworkAllowed,
+  resetApiRateLimitsForTests,
+  setGuardedFetch,
   setHomeNetworkGate,
 } from '../functions/_shared/fetchExternal';
-import { mayReachHomeNetwork } from '../server/index';
+import { mayReachHomeNetwork, parseValidatedHostHeader } from '../server/index';
 
 /** fetch() can't set Host, so this sends the request the way a page on another name would arrive. */
 function requestWithHost(
@@ -81,7 +83,10 @@ describe('Home network access only under names nobody else can own (DNS rebindin
     }
     // A list of names, or an API key, already keeps a rebinding page out
     assert.equal(mayReachHomeNetwork('dashboard.example.com', 'dashboard.example.com', ''), true);
+    assert.equal(mayReachHomeNetwork('attacker.example', 'dashboard.example.com', ''), false);
     assert.equal(mayReachHomeNetwork('attacker.example', '', 'some-key'), true);
+    // Missing Host headers must not validate
+    assert.equal(parseValidatedHostHeader(undefined), null);
     // A list with no real entries is no list
     assert.equal(mayReachHomeNetwork('attacker.example', ' , ', ''), false);
   });
@@ -302,6 +307,99 @@ describe('Standalone Ambiently HTTP Server (server/index.ts)', () => {
     } finally {
       delete process.env.AMBIENTLY_ALLOW_PRIVATE_FEEDS;
       delete process.env.AMBIENTLY_ALLOWED_HOSTS;
+    }
+  });
+
+  it('prevents /api/ical server cache and split-horizon feeds from leaking across Host trust boundaries', async () => {
+    const { port } = new URL(baseUrl);
+    const trustedHost = `127.0.0.1:${port}`;
+    const untrustedHost = `attacker.example:${port}`;
+    const todayStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const lanIcsUrl = 'http://192.168.1.50/cached-lan.ics';
+    const splitIcsUrl = 'https://split.example/cached-split.ics';
+
+    const makeCalendar = (summary: string) =>
+      [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'PRODID:-//Ambiently//Test//EN',
+        'BEGIN:VEVENT',
+        `UID:${summary}@example.org`,
+        `DTSTART:${todayStamp}T120000Z`,
+        `DTEND:${todayStamp}T130000Z`,
+        `SUMMARY:${summary}`,
+        'END:VEVENT',
+        'END:VCALENDAR',
+      ].join('\r\n');
+
+    let publicCalls = 0;
+    let privateCalls = 0;
+    process.env.AMBIENTLY_ALLOW_PRIVATE_FEEDS = 'true';
+    resetApiRateLimitsForTests();
+    setGuardedFetch({
+      publicOnly: async () => {
+        publicCalls += 1;
+        return new Response(makeCalendar('public-event'), {
+          status: 200,
+          headers: { 'Content-Type': 'text/calendar' },
+        });
+      },
+      privateAllowed: async (targetUrl: string) => {
+        privateCalls += 1;
+        const label = targetUrl === lanIcsUrl ? 'private-lan-event' : 'private-split-event';
+        return new Response(makeCalendar(label), {
+          status: 200,
+          headers: { 'Content-Type': 'text/calendar' },
+        });
+      },
+    });
+
+    try {
+      // 1. Trusted host warms /api/ical cache with a private LAN calendar
+      const trustedLan = await requestWithHost(
+        baseUrl,
+        'GET',
+        `/api/ical?url=${encodeURIComponent(lanIcsUrl)}`,
+        trustedHost
+      );
+      assert.equal(trustedLan.status, 200);
+      assert.equal(trustedLan.json.events[0]?.summary, 'private-lan-event');
+      assert.equal(privateCalls, 1);
+
+      // Untrusted Host requesting that same cached LAN URL must still be rejected (never a 200 cache hit)
+      const untrustedLan = await requestWithHost(
+        baseUrl,
+        'GET',
+        `/api/ical?url=${encodeURIComponent(lanIcsUrl)}`,
+        untrustedHost
+      );
+      assert.equal(untrustedLan.status, 400);
+      assert.match(untrustedLan.json.error, /AMBIENTLY_ALLOWED_HOSTS/);
+
+      // 2. Trusted host caches a split-horizon HTTPS calendar via the private dispatcher
+      const trustedSplit = await requestWithHost(
+        baseUrl,
+        'GET',
+        `/api/ical?url=${encodeURIComponent(splitIcsUrl)}`,
+        trustedHost
+      );
+      assert.equal(trustedSplit.status, 200);
+      assert.equal(trustedSplit.json.events[0]?.summary, 'private-split-event');
+
+      // Untrusted Host must NOT receive the 'lan'-scoped cache entry; it must use publicOnly
+      const untrustedSplit = await requestWithHost(
+        baseUrl,
+        'GET',
+        `/api/ical?url=${encodeURIComponent(splitIcsUrl)}`,
+        untrustedHost
+      );
+      assert.equal(untrustedSplit.status, 200);
+      assert.equal(untrustedSplit.json.events[0]?.summary, 'public-event');
+      assert.equal(publicCalls, 1);
+    } finally {
+      setGuardedFetch(null);
+      resetApiRateLimitsForTests();
+      delete process.env.AMBIENTLY_ALLOW_PRIVATE_FEEDS;
     }
   });
 });

@@ -160,8 +160,9 @@ export function mayReachHomeNetwork(
   allowedHostsRaw = process.env.AMBIENTLY_ALLOWED_HOSTS,
   apiKeyRaw = process.env.AMBIENTLY_API_KEY
 ): boolean {
-  // isHostAllowedByEnv has already refused every name that isn't on the list
-  if (parseAllowedHosts(allowedHostsRaw).length > 0) return true;
+  if (parseAllowedHosts(allowedHostsRaw).length > 0) {
+    return isHostAllowedByEnv(validHost, allowedHostsRaw);
+  }
   if ((apiKeyRaw || '').trim()) return true;
   const hostname = hostnameWithoutPort(validHost);
   if (hostname.startsWith('[') || net.isIPv4(hostname)) return true;
@@ -468,8 +469,8 @@ async function handleApiRoute(
 
   try {
     const protocol = isHttpsRequest(req) ? 'https' : 'http';
-    const rawHost = req.headers.host || 'localhost';
-    const host = parseValidatedHostHeader(typeof rawHost === 'string' ? rawHost : String(rawHost));
+    const rawHost = req.headers.host;
+    const host = parseValidatedHostHeader(typeof rawHost === 'string' ? rawHost : undefined);
     if (!host) {
       applyApiSecurityHeaders(res);
       res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
