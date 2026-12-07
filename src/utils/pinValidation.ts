@@ -1,5 +1,9 @@
 import type { AppSettings } from '../types/dashboard';
 
+export type PinLength = 4 | 6;
+
+export const VALID_PIN_LENGTHS: readonly PinLength[] = [4, 6];
+
 export interface PinValidationResult {
   canSubmit: boolean;
   hasMismatch: boolean;
@@ -7,32 +11,82 @@ export interface PinValidationResult {
 }
 
 /**
- * Strips non-digit characters and caps a PIN draft to 4 numeric digits.
+ * Returns true when `pin` is a valid 4-digit or 6-digit numeric Parent PIN.
  */
-export function sanitizePinDigits(raw: string): string {
-  return raw.replace(/\D/g, '').slice(0, 4);
+export function isValidPinFormat(pin: string): boolean {
+  return /^\d{4}$|^\d{6}$/.test(pin);
 }
 
 /**
- * Validates double-entry 4-digit PIN setup or change drafts without revealing masked digits.
+ * Resolves the active PIN digit length for a device, defaulting to 4 for backward compatibility.
  */
-export function validatePinSetup(pin: string, confirmPin: string): PinValidationResult {
+export function resolveStoredPinLength(
+  settings: Pick<AppSettings, 'pinLength'> | null | undefined
+): PinLength {
+  return settings?.pinLength === 6 ? 6 : 4;
+}
+
+/**
+ * Strips non-digit characters and caps a PIN draft to `maxLength` numeric digits (4 by default, or 6).
+ */
+export function sanitizePinDigits(raw: string, maxLength: PinLength = 4): string {
+  return raw.replace(/\D/g, '').slice(0, maxLength);
+}
+
+/**
+ * Validates double-entry 4-digit or 6-digit PIN setup or change drafts without revealing masked digits.
+ */
+export function validatePinSetup(
+  pin: string,
+  confirmPin: string,
+  requiredLength?: PinLength
+): PinValidationResult {
   if (confirmPin.length === 0) {
     return { canSubmit: false, hasMismatch: false, errorMessage: null };
   }
 
-  if (!/^\d{4}$/.test(pin)) {
-    return { canSubmit: false, hasMismatch: true, errorMessage: 'Enter a 4-digit PIN first.' };
+  if (requiredLength) {
+    const exactPattern = requiredLength === 6 ? /^\d{6}$/ : /^\d{4}$/;
+    if (!exactPattern.test(pin)) {
+      return {
+        canSubmit: false,
+        hasMismatch: true,
+        errorMessage: `Enter a ${requiredLength}-digit PIN first.`,
+      };
+    }
+
+    if (confirmPin.length < requiredLength) {
+      if (!/^\d+$/.test(confirmPin) || !pin.startsWith(confirmPin)) {
+        return { canSubmit: false, hasMismatch: true, errorMessage: 'PINs do not match.' };
+      }
+      return { canSubmit: false, hasMismatch: false, errorMessage: null };
+    }
+
+    if (confirmPin.length === requiredLength && pin === confirmPin) {
+      return { canSubmit: true, hasMismatch: false, errorMessage: null };
+    }
+
+    return { canSubmit: false, hasMismatch: true, errorMessage: 'PINs do not match.' };
   }
 
-  if (confirmPin.length < 4) {
+  if (!isValidPinFormat(pin)) {
+    return {
+      canSubmit: false,
+      hasMismatch: true,
+      errorMessage: pin.length === 5 ? 'Enter a 4- or 6-digit PIN first.' : 'Enter a 4-digit PIN first.',
+    };
+  }
+
+  const targetLength = pin.length;
+
+  if (confirmPin.length < targetLength) {
     if (!/^\d+$/.test(confirmPin) || !pin.startsWith(confirmPin)) {
       return { canSubmit: false, hasMismatch: true, errorMessage: 'PINs do not match.' };
     }
     return { canSubmit: false, hasMismatch: false, errorMessage: null };
   }
 
-  if (confirmPin.length === 4 && pin === confirmPin) {
+  if (confirmPin.length === targetLength && pin === confirmPin) {
     return { canSubmit: true, hasMismatch: false, errorMessage: null };
   }
 
@@ -56,6 +110,7 @@ export function normalizePinLockSettings(settings: AppSettings): {
       ...settings,
       pinLockEnabled: false,
       pinHash: null,
+      pinLength: undefined,
       lockCanvasEditing: false,
       lockFullscreenKiosk: false,
       settingsPinOptOut,
@@ -64,6 +119,7 @@ export function normalizePinLockSettings(settings: AppSettings): {
     const repaired =
       settings.pinLockEnabled !== normalized.pinLockEnabled ||
       (settings.pinHash ?? null) !== normalized.pinHash ||
+      settings.pinLength !== normalized.pinLength ||
       settings.lockCanvasEditing !== normalized.lockCanvasEditing ||
       settings.lockFullscreenKiosk !== normalized.lockFullscreenKiosk ||
       settings.settingsPinOptOut !== normalized.settingsPinOptOut ||
@@ -89,11 +145,13 @@ export function normalizePinLockSettings(settings: AppSettings): {
  */
 export function applyPinLockTransition(
   current: AppSettings,
-  nextPinHash: string | null
+  nextPinHash: string | null,
+  nextPinLength?: PinLength
 ): Pick<
   AppSettings,
   | 'pinLockEnabled'
   | 'pinHash'
+  | 'pinLength'
   | 'lockCanvasEditing'
   | 'lockFullscreenKiosk'
   | 'lockSettingsAccess'
@@ -104,6 +162,7 @@ export function applyPinLockTransition(
     return {
       pinLockEnabled: true,
       pinHash: nextPinHash,
+      pinLength: nextPinLength ?? (current.pinLength === 6 ? 6 : 4),
       lockCanvasEditing: Boolean(current.lockCanvasEditing),
       lockFullscreenKiosk: true,
       settingsPinOptOut,
@@ -114,6 +173,7 @@ export function applyPinLockTransition(
   return {
     pinLockEnabled: false,
     pinHash: null,
+    pinLength: undefined,
     lockCanvasEditing: false,
     lockFullscreenKiosk: false,
     lockSettingsAccess: true,

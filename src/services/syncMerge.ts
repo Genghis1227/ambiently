@@ -258,6 +258,7 @@ export function mergeCloudSettingsForLocal(params: MergeCloudSettingsParams): Ap
           defaultSettings.displayDensity)
       : (cloudSettings.displayDensity ?? defaultSettings.displayDensity),
     pinHash: keepLocalLocks ? (currentSettings?.pinHash ?? null) : null,
+    pinLength: keepLocalLocks ? currentSettings?.pinLength : undefined,
     pinLockEnabled: keepLocalLocks,
     lockCanvasEditing: keepLocalLocks && currentSettings ? Boolean(currentSettings.lockCanvasEditing) : false,
     lockFullscreenKiosk:
@@ -326,6 +327,7 @@ export function mergeConcurrentCloudSettings(params: MergeConcurrentCloudSetting
     ...(merged as unknown as AppSettings),
     pinLockEnabled: localSettings.pinLockEnabled,
     pinHash: localSettings.pinHash,
+    pinLength: localSettings.pinLength,
     lockCanvasEditing: localSettings.lockCanvasEditing,
     lockFullscreenKiosk: localSettings.lockFullscreenKiosk,
     lockSettingsAccess: localSettings.lockSettingsAccess,

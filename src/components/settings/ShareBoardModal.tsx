@@ -31,6 +31,8 @@ import {
 } from '../../services/supabase';
 import { useDashboardStore } from '../../store/dashboardStore';
 import { createBackdropDismissHandlers } from '../../utils/modalBackdropGuard';
+import { getTurnstileSiteKey } from '../../utils/turnstile';
+import { TurnstileWidget } from '../common/TurnstileWidget';
 
 interface ShareBoardModalProps {
   isOpen: boolean;
@@ -57,6 +59,9 @@ export const ShareBoardModal: React.FC<ShareBoardModalProps> = ({ isOpen, onClos
   const [isSendingCode, setIsSendingCode] = useState(false);
   const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
   const [authMessage, setAuthMessage] = useState('');
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
+  const turnstileEnabled = Boolean(getTurnstileSiteKey());
 
   useEffect(() => {
     if (!isOpen) return;
@@ -93,10 +98,18 @@ export const ShareBoardModal: React.FC<ShareBoardModalProps> = ({ isOpen, onClos
 
   const handleSendMagicLink = async () => {
     if (!emailInput.trim()) return;
+    if (turnstileEnabled && !captchaToken) {
+      setAuthMessage('Please complete the verification check first.');
+      return;
+    }
     setIsSendingCode(true);
     setAuthMessage('Sending login code to your email...');
-    const res = await sendMagicLink(emailInput.trim());
+    const res = await sendMagicLink(emailInput.trim(), captchaToken || undefined);
     setIsSendingCode(false);
+    if (turnstileEnabled) {
+      setCaptchaToken(null);
+      setCaptchaResetKey((k) => k + 1);
+    }
     if (res.success) {
       setAuthStep('otp');
       setOtpInput('');
@@ -261,36 +274,45 @@ export const ShareBoardModal: React.FC<ShareBoardModalProps> = ({ isOpen, onClos
                 </div>
 
                 {authStep === 'email' ? (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      handleSendMagicLink();
-                    }}
-                    className="flex gap-2"
-                  >
-                    <input
-                      type="email"
-                      value={emailInput}
-                      onChange={(e) => setEmailInput(e.target.value)}
-                      placeholder="Enter your email (e.g. you@example.com)"
-                      className="flex-1 px-3 py-2 bg-gray-900 border border-gray-700 rounded-xl text-xs text-white placeholder-gray-500 focus:outline-none focus:border-cyan-500"
-                      required
-                    />
-                    <button
-                      type="submit"
-                      disabled={isSendingCode}
-                      className="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 active:scale-95 text-xs font-bold text-white rounded-xl shadow transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  <div className="space-y-2.5">
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleSendMagicLink();
+                      }}
+                      className="flex gap-2"
                     >
-                      {isSendingCode ? (
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <>
-                          <span>Send Code</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </>
-                      )}
-                    </button>
-                  </form>
+                      <input
+                        type="email"
+                        value={emailInput}
+                        onChange={(e) => setEmailInput(e.target.value)}
+                        placeholder="Enter your email (e.g. you@example.com)"
+                        className="flex-1 px-3 py-2 bg-gray-900 border border-gray-700 rounded-xl text-xs text-white placeholder-gray-500 focus:outline-none focus:border-cyan-500"
+                        required
+                      />
+                      <button
+                        type="submit"
+                        disabled={isSendingCode || (turnstileEnabled && !captchaToken)}
+                        className="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 active:scale-95 text-xs font-bold text-white rounded-xl shadow transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        {isSendingCode ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <>
+                            <span>Send Code</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </>
+                        )}
+                      </button>
+                    </form>
+                    {turnstileEnabled && (
+                      <TurnstileWidget
+                        onToken={setCaptchaToken}
+                        resetKey={captchaResetKey}
+                        className="pt-1"
+                      />
+                    )}
+                  </div>
                 ) : (
                   <div className="space-y-3">
                     <div className="flex items-center justify-between text-xs text-gray-300">

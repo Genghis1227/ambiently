@@ -11,6 +11,7 @@ import {
   refuseOtherSites,
 } from '../_shared/fetchExternal';
 import { generateUsHolidayEvents, isGoogleUsHolidaysUrl } from '../_shared/usHolidaysFallback';
+import { MAX_SECRET_FEED_POST_BODY_BYTES, readBoundedJsonBody } from '../_shared/boundedJsonBody';
 
 interface PagesContext {
   request: Request;
@@ -256,21 +257,18 @@ function toInstant(time: any, tzid: string | null): Date {
   return time.toJSDate();
 }
 
-export async function onRequestGet(context: PagesContext): Promise<Response> {
-  const refused = refuseOtherSites(context.request);
-  if (refused) return refused;
-
-  const url = new URL(context.request.url);
-  const icsUrl = url.searchParams.get('url');
-  const forceRefresh = url.searchParams.get('refresh') === '1';
-
+async function handleIcalRequest(
+  request: Request,
+  icsUrl: string | null,
+  forceRefresh: boolean
+): Promise<Response> {
   if (forceRefresh) {
-    const refreshLimited = checkApiRateLimit(context.request, '/api/ical:refresh', 5, 60_000);
+    const refreshLimited = checkApiRateLimit(request, '/api/ical:refresh', 5, 60_000);
     if (refreshLimited) return refreshLimited;
   }
 
-  if (!icsUrl) {
-    return jsonNoStoreResponse(JSON.stringify({ error: 'Missing "url" query parameter' }), 400);
+  if (!icsUrl || !icsUrl.trim()) {
+    return jsonNoStoreResponse(JSON.stringify({ error: 'Missing "url" parameter' }), 400);
   }
 
   // Normalize webcal:// or webcals:// to https://
@@ -419,7 +417,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
         allowPrivateNetwork: true,
         maxBytes: 5 * 1024 * 1024,
         timeoutMs: 15_000,
-        signal: context.request.signal,
+        signal: request.signal,
         headers: conditionalHeaders,
       });
 
@@ -670,4 +668,27 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
   inFlightServerRequests.set(cacheKeyHash, upstreamPromise);
   const outcome = await upstreamPromise;
   return jsonNoStoreResponse(outcome.body, outcome.status);
+}
+
+export async function onRequestGet(context: PagesContext): Promise<Response> {
+  const refused = refuseOtherSites(context.request);
+  if (refused) return refused;
+
+  const url = new URL(context.request.url);
+  const icsUrl = url.searchParams.get('url');
+  const forceRefresh = url.searchParams.get('refresh') === '1';
+  return handleIcalRequest(context.request, icsUrl, forceRefresh);
+}
+
+export async function onRequestPost(context: PagesContext): Promise<Response> {
+  const refused = refuseOtherSites(context.request);
+  if (refused) return refused;
+
+  const parsed = await readBoundedJsonBody(context.request, MAX_SECRET_FEED_POST_BODY_BYTES);
+  if (!parsed.ok) return parsed.response;
+
+  const icsUrl = typeof parsed.data.url === 'string' ? parsed.data.url : null;
+  const rawRefresh = parsed.data.refresh;
+  const forceRefresh = rawRefresh === true || rawRefresh === '1' || rawRefresh === 1;
+  return handleIcalRequest(context.request, icsUrl, forceRefresh);
 }

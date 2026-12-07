@@ -231,7 +231,7 @@ async function pbkdf2Sha256(
 }
 
 /**
- * Hashes a kiosk Parent PIN with salted PBKDF2-SHA-256 (`pbkdf2$iterations$saltHex$hashHex`).
+ * Hashes a 4-digit or 6-digit kiosk Parent PIN with salted PBKDF2-SHA-256 (`pbkdf2$iterations$saltHex$hashHex`).
  */
 export async function hashPinSecure(
   pin: string,

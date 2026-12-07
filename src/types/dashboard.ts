@@ -324,7 +324,8 @@ export interface AppSettings {
 
   // PIN Protection & Kid Kiosk Controls
   pinLockEnabled: boolean;
-  pinHash?: string | null; // SHA-256 hex
+  pinHash?: string | null; // PBKDF2-SHA-256 (or legacy SHA-256 hex)
+  pinLength?: 4 | 6; // Defaults to 4 when unset for backward compatibility
   isLocked: boolean;
   lockFullscreenKiosk?: boolean; // Prevent exiting fullscreen without PIN
   lockCanvasEditing?: boolean;   // Disable modifying canvases (freezes moving, resizing, rotating & organizing)

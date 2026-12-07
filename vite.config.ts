@@ -20,7 +20,7 @@ export default defineConfig({
           );
           const method = (req.method || 'GET').toUpperCase();
           if (!match) return next();
-          if (method !== 'GET' && !(method === 'POST' && match[1] === 'homelab')) {
+          if (method !== 'GET' && !(method === 'POST' && /^(ical|gphotos|gdrive|homelab)$/.test(match[1]))) {
             return next();
           }
           try {

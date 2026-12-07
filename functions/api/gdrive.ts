@@ -2,6 +2,7 @@
 // Resolves and parses Google Drive public shared folders into direct high-resolution photo URLs
 
 import { fetchExternal, externalFetchErrorResponse, refuseOtherSites } from '../_shared/fetchExternal';
+import { MAX_SECRET_FEED_POST_BODY_BYTES, readBoundedJsonBody } from '../_shared/boundedJsonBody';
 
 // A folder that isn't shared redirects to Google sign-in, which the check below reports
 const GOOGLE_HOSTS = ['drive.google.com', 'accounts.google.com', 'consent.google.com'];
@@ -10,17 +11,11 @@ interface PagesContext {
   request: Request;
 }
 
-export async function onRequestGet(context: PagesContext): Promise<Response> {
-  const refused = refuseOtherSites(context.request);
-  if (refused) return refused;
-
-  const url = new URL(context.request.url);
-  const rawUrl = url.searchParams.get('url') || url.searchParams.get('folderId');
-
-  if (!rawUrl) {
-    return new Response(JSON.stringify({ error: 'Missing "url" or "folderId" query parameter' }), {
+async function handleGdriveRequest(request: Request, rawUrl: string | null): Promise<Response> {
+  if (!rawUrl || !rawUrl.trim()) {
+    return new Response(JSON.stringify({ error: 'Missing "url" or "folderId" parameter' }), {
       status: 400,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
     });
   }
 
@@ -48,6 +43,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     const fetchRes = await fetchExternal(embeddedUrl, {
       maxBytes: 10 * 1024 * 1024,
       allowedHosts: GOOGLE_HOSTS,
+      signal: request.signal,
       headers: {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -130,4 +126,29 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       { status: 500, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } }
     );
   }
+}
+
+export async function onRequestGet(context: PagesContext): Promise<Response> {
+  const refused = refuseOtherSites(context.request);
+  if (refused) return refused;
+
+  const url = new URL(context.request.url);
+  const rawUrl = url.searchParams.get('url') || url.searchParams.get('folderId');
+  return handleGdriveRequest(context.request, rawUrl);
+}
+
+export async function onRequestPost(context: PagesContext): Promise<Response> {
+  const refused = refuseOtherSites(context.request);
+  if (refused) return refused;
+
+  const parsed = await readBoundedJsonBody(context.request, MAX_SECRET_FEED_POST_BODY_BYTES);
+  if (!parsed.ok) return parsed.response;
+
+  const rawUrl =
+    typeof parsed.data.url === 'string'
+      ? parsed.data.url
+      : typeof parsed.data.folderId === 'string'
+        ? parsed.data.folderId
+        : null;
+  return handleGdriveRequest(context.request, rawUrl);
 }
