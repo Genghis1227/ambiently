@@ -11,6 +11,15 @@ export { APP_VERSION };
 
 export const RELEASES: ReleaseEntry[] = [
   {
+    version: "v0.8.16",
+    date: "December 6, 2026",
+    title: "Self-Hosted DNS-Rebinding Protection for Home Network APIs",
+    highlights: [
+      "Per-Request Home Network Host Gate: Restricted AMBIENTLY_ALLOW_PRIVATE_FEEDS=true LAN access on self-hosted servers to requests arriving via IP address, single-label hostname, or private suffix (.local, .lan, .home.arpa, .internal) unless explicitly listed in AMBIENTLY_ALLOWED_HOSTS or protected by AMBIENTLY_API_KEY, blocking DNS-rebinding pages from probing LAN services, cameras, or feeds.",
+      "iCal Cache & Host Header Hardening: Validated calendar URLs before /api/ical cache lookups and scoped cache keys by home-network trust, rejected missing Host headers with HTTP 400, delegated allowlist checks in mayReachHomeNetwork, and added actionable lanBlockedByHost hints across Home Lab and Now Playing UI.",
+    ],
+  },
+  {
     version: "v0.8.15",
     date: "December 5, 2026",
     title: "Edge/API Security Hardening, Kiosk PIN Lock Coverage & 24/7 Performance",

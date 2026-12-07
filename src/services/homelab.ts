@@ -11,7 +11,7 @@ const HOMELAB_CACHE_PREFIX = 'ambiently_homelab_status_v1_';
 
 export async function fetchHomelabCapabilities(
   signal?: AbortSignal
-): Promise<{ lanAllowed: boolean }> {
+): Promise<{ lanAllowed: boolean; lanBlockedByHost: boolean }> {
   const res = await fetch('/api/homelab', {
     method: 'GET',
     headers: { Accept: 'application/json' },
@@ -21,8 +21,8 @@ export async function fetchHomelabCapabilities(
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
   }
-  const data = (await res.json()) as { lanAllowed?: boolean };
-  return { lanAllowed: Boolean(data.lanAllowed) };
+  const data = (await res.json()) as { lanAllowed?: boolean; lanBlockedByHost?: boolean };
+  return { lanAllowed: Boolean(data.lanAllowed), lanBlockedByHost: Boolean(data.lanBlockedByHost) };
 }
 
 export async function fetchHomelabStatus(

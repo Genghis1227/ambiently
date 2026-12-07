@@ -4,8 +4,11 @@
 
 import {
   ExternalFetchError,
+  HOME_NETWORK_HOST_HINT,
   encodeBytesToBase64,
   fetchExternal,
+  isHomeNetworkAllowed,
+  isHomeNetworkRefusedForHost,
   refuseOtherSites,
 } from '../_shared/fetchExternal';
 import {
@@ -120,12 +123,14 @@ async function readBoundedRequestBodyText(request: Request, maxBytes: number): P
   return { text: new TextDecoder().decode(merged), tooLarge: false };
 }
 
-function isLanPrivateFeedsEnabled(): boolean {
-  return (
-    typeof process !== 'undefined' &&
-    typeof process.env !== 'undefined' &&
-    process.env.AMBIENTLY_ALLOW_PRIVATE_FEEDS === 'true'
-  );
+// Why a home-network address was refused: the setting is off, or the dashboard was opened under a
+// name the self-hosted server doesn't trust (see setHomeNetworkGate)
+function lanGateMessage(settingOffMessage = 'Requires AMBIENTLY_ALLOW_PRIVATE_FEEDS=true on self-hosted Docker/Pi'): string {
+  return isHomeNetworkRefusedForHost() ? HOME_NETWORK_HOST_HINT : settingOffMessage;
+}
+
+function lanBlockedByHostField(): { lanBlockedByHost?: true } {
+  return isHomeNetworkRefusedForHost() ? { lanBlockedByHost: true } : {};
 }
 
 function isAlwaysBlockedLoopbackOrMetadata(rawUrl: string): boolean {
@@ -286,7 +291,7 @@ async function handleHaServiceCall(
         ok: false,
         blockedByLanGate,
         error: blockedByLanGate
-          ? 'Requires AMBIENTLY_ALLOW_PRIVATE_FEEDS=true on self-hosted Docker/Pi'
+          ? lanGateMessage()
           : (err as Error)?.message || 'Home Assistant action failed',
       },
       blockedByLanGate ? 400 : 502
@@ -440,8 +445,9 @@ async function handleHaMediaPlayer(
       ok: false,
       state: 'error',
       blockedByLanGate,
+      ...(blockedByLanGate ? lanBlockedByHostField() : {}),
       error: blockedByLanGate
-        ? 'Requires AMBIENTLY_ALLOW_PRIVATE_FEEDS=true on self-hosted Docker/Pi'
+        ? lanGateMessage()
         : (err as Error)?.message || 'Home Assistant unreachable',
     });
   }
@@ -455,7 +461,8 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
   if (blocked) return blocked;
   return jsonResponse({
     ok: true,
-    lanAllowed: isLanPrivateFeedsEnabled(),
+    lanAllowed: isHomeNetworkAllowed(),
+    ...lanBlockedByHostField(),
   });
 }
 
@@ -484,7 +491,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     return jsonResponse({ error: 'Malformed JSON body.' }, 400);
   }
 
-  const lanAllowed = isLanPrivateFeedsEnabled();
+  const lanAllowed = isHomeNetworkAllowed();
 
   if (parsedBody && parsedBody.mode === 'ha_service') {
     return handleHaServiceCall(context.request, parsedBody, lanAllowed);
@@ -555,7 +562,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
             latencyMs: null,
             blockedByLanGate,
             detail: blockedByLanGate
-              ? 'Requires AMBIENTLY_ALLOW_PRIVATE_FEEDS=true on self-hosted Docker/Pi'
+              ? lanGateMessage()
               : (err as Error)?.message || 'Connection failed',
           };
         }
@@ -648,7 +655,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
             iconHint: target.iconHint,
             blockedByLanGate,
             error: blockedByLanGate
-              ? 'Requires AMBIENTLY_ALLOW_PRIVATE_FEEDS=true on self-hosted Docker/Pi'
+              ? lanGateMessage()
               : (err as Error)?.message || 'Home Assistant unreachable',
           };
         }
@@ -662,8 +669,9 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
             name: cam.name,
             state: 'ERROR',
             blockedByLanGate: true,
-            error:
-              'Camera snapshots require AMBIENTLY_ALLOW_PRIVATE_FEEDS=true on self-hosted Docker/Pi',
+            error: lanGateMessage(
+              'Camera snapshots require AMBIENTLY_ALLOW_PRIVATE_FEEDS=true on self-hosted Docker/Pi'
+            ),
           };
         }
 
@@ -750,6 +758,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
 
   const responsePayload: HomelabApiCheckResponse = {
     lanAllowed,
+    ...lanBlockedByHostField(),
     checkedAt: new Date().toISOString(),
     services: serviceResults,
     entities: entityResults,

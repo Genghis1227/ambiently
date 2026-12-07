@@ -634,11 +634,20 @@ export const HomelabWidget: React.FC<HomelabWidgetProps> = ({
           {lanBlockedDetected && (
             <div className="px-2.5 py-2 rounded-xl border border-amber-500/35 bg-amber-500/12 text-amber-200 text-[10px] flex items-start gap-2 shrink-0">
               <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
-              <span>
-                Private LAN / <code className="font-mono">.local</code> probes & camera snapshots
-                require <code className="font-mono">AMBIENTLY_ALLOW_PRIVATE_FEEDS=true</code> on
-                your self-hosted Docker or Raspberry Pi server.
-              </span>
+              {statusData?.lanBlockedByHost ? (
+                <span>
+                  Private LAN probes & camera snapshots work only when this dashboard is opened by
+                  its IP address or a <code className="font-mono">.local</code> name. To use{' '}
+                  <code className="font-mono">{window.location.hostname}</code>, add it to{' '}
+                  <code className="font-mono">AMBIENTLY_ALLOWED_HOSTS</code>.
+                </span>
+              ) : (
+                <span>
+                  Private LAN / <code className="font-mono">.local</code> probes & camera snapshots
+                  require <code className="font-mono">AMBIENTLY_ALLOW_PRIVATE_FEEDS=true</code> on
+                  your self-hosted Docker or Raspberry Pi server.
+                </span>
+              )}
             </div>
           )}
 

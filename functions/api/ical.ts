@@ -2,7 +2,13 @@
 // Proxies and parses public/secret .ics or webcal:// URLs into normalized JSON events
 
 import ICAL from 'ical.js';
-import { fetchExternal, externalFetchErrorResponse, refuseOtherSites } from '../_shared/fetchExternal';
+import {
+  checkPublicHttpsUrl,
+  externalFetchErrorResponse,
+  fetchExternal,
+  isHomeNetworkAllowed,
+  refuseOtherSites,
+} from '../_shared/fetchExternal';
 import { generateUsHolidayEvents, isGoogleUsHolidaysUrl } from '../_shared/usHolidaysFallback';
 
 interface PagesContext {
@@ -225,6 +231,15 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     normalizedUrl = 'https://' + normalizedUrl.slice(10);
   }
 
+  // Enforce URL & home-network host gate BEFORE reading server cache or coalescing in-flight work
+  try {
+    checkPublicHttpsUrl(normalizedUrl, undefined, true);
+  } catch (err) {
+    const handled = externalFetchErrorResponse(err);
+    if (handled) return handled;
+    return jsonNoStoreResponse(JSON.stringify({ error: 'Invalid calendar URL.' }), 400);
+  }
+
   const now = new Date();
   const nowMs = now.getTime();
   // 60 days back to 90 days forward
@@ -236,7 +251,8 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       ? PUBLIC_FEED_CACHE_SECONDS
       : PRIVATE_FEED_CACHE_SECONDS;
   const dayBucket = now.toISOString().slice(0, 10);
-  const cacheKeyHash = await sha256Hex(`${normalizedUrl}|${dayBucket}`);
+  const lanScope = isHomeNetworkAllowed() ? 'lan' : 'pub';
+  const cacheKeyHash = await sha256Hex(`${normalizedUrl}|${dayBucket}|${lanScope}`);
 
   const existingEntry = await readServerCache(cacheKeyHash);
   if (existingEntry) {

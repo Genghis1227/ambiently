@@ -482,10 +482,18 @@ export const NowPlayingWidget: React.FC<NowPlayingWidgetProps> = ({
           {track?.blockedByLanGate && (
             <div className="px-2.5 py-1.5 rounded-xl border border-amber-500/35 bg-amber-500/12 text-amber-200 text-[10px] flex items-center gap-1.5 shrink-0">
               <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span>
-                Requires <code className="font-mono">AMBIENTLY_ALLOW_PRIVATE_FEEDS=true</code> for
-                LAN Home Assistant players.
-              </span>
+              {track.lanBlockedByHost ? (
+                <span>
+                  LAN Home Assistant players need this dashboard opened by IP address or a{' '}
+                  <code className="font-mono">.local</code> name, or this name in{' '}
+                  <code className="font-mono">AMBIENTLY_ALLOWED_HOSTS</code>.
+                </span>
+              ) : (
+                <span>
+                  Requires <code className="font-mono">AMBIENTLY_ALLOW_PRIVATE_FEEDS=true</code> for
+                  LAN Home Assistant players.
+                </span>
+              )}
             </div>
           )}
 
