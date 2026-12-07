@@ -325,13 +325,38 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     const datesParam = url.searchParams.get('dates');
     let validatedDates = '';
     if (datesParam !== null && datesParam.trim() !== '') {
-      if (!/^\d{8}$/.test(datesParam.trim())) {
+      const trimmedDate = datesParam.trim();
+      if (!/^\d{8}$/.test(trimmedDate)) {
         return new Response(JSON.stringify({ error: 'Invalid "dates" parameter (expected YYYYMMDD)' }), {
           status: 400,
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
         });
       }
-      validatedDates = datesParam.trim();
+      const year = Number(trimmedDate.slice(0, 4));
+      const month = Number(trimmedDate.slice(4, 6));
+      const day = Number(trimmedDate.slice(6, 8));
+      const parsedDate = new Date(Date.UTC(year, month - 1, day));
+      const validCalendarDate =
+        parsedDate.getUTCFullYear() === year &&
+        parsedDate.getUTCMonth() === month - 1 &&
+        parsedDate.getUTCDate() === day;
+      const nowDate = new Date(nowMs);
+      const todayUtcMs = Date.UTC(
+        nowDate.getUTCFullYear(),
+        nowDate.getUTCMonth(),
+        nowDate.getUTCDate()
+      );
+      const diffDays = Math.abs(parsedDate.getTime() - todayUtcMs) / (24 * 60 * 60 * 1000);
+      if (!validCalendarDate || diffDays > 30) {
+        return new Response(
+          JSON.stringify({ error: 'Invalid "dates" parameter (must be within ±30 days of today)' }),
+          {
+            status: 400,
+            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
+          }
+        );
+      }
+      validatedDates = trimmedDate;
     }
 
     const resultsByLeague = new Map<SportsLeagueId, SportsGame[]>();

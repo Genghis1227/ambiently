@@ -46,6 +46,8 @@ const API_POST_ROUTES: Record<string, ApiHandler> = {
 };
 
 const MAX_API_POST_BODY_BYTES = 64 * 1024;
+const MAX_CONCURRENT_API_REQUESTS = 12;
+const MAX_SERVER_CONNECTIONS = 128;
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -147,6 +149,21 @@ export function isHostAllowedByEnv(validHost: string, allowedHostsRaw = process.
   return allowed.includes(validHost.toLowerCase()) || allowed.includes(hostnameWithoutPort(validHost));
 }
 
+function isPublicDomainHostEntry(entry: string): boolean {
+  const hostname = hostnameWithoutPort(entry);
+  if (!hostname) return false;
+  if (hostname.startsWith('[') || net.isIPv4(hostname)) return false;
+  return !isHomeNetworkName(hostname);
+}
+
+export function hasPublicDomainInAllowedHosts(
+  allowedHostsRaw = process.env.AMBIENTLY_ALLOWED_HOSTS
+): boolean {
+  return parseAllowedHosts(allowedHostsRaw).some(isPublicDomainHostEntry);
+}
+
+let warnedPublicLanRefusal = false;
+
 /**
  * Whether an /api request that came in under this Host header may reach the home network when
  * AMBIENTLY_ALLOW_PRIVATE_FEEDS=true. A web page can point a name its owner controls at this server
@@ -154,16 +171,36 @@ export function isHostAllowedByEnv(validHost: string, allowedHostsRaw = process.
  * AMBIENTLY_ALLOWED_HOSTS lists the names this server answers to, or AMBIENTLY_API_KEY makes every
  * request carry a key such a page doesn't have, only names that nobody can own in public DNS count:
  * IP addresses, one-word names, and names like ambiently.local or pi.lan.
+ *
+ * When AMBIENTLY_ALLOWED_HOSTS contains a public domain (non-IP, non-home-network name), private
+ * LAN reachability is refused unless AMBIENTLY_API_KEY is set or AMBIENTLY_UNSAFE_PUBLIC_LAN=true.
  */
 export function mayReachHomeNetwork(
   validHost: string,
   allowedHostsRaw = process.env.AMBIENTLY_ALLOWED_HOSTS,
-  apiKeyRaw = process.env.AMBIENTLY_API_KEY
+  apiKeyRaw = process.env.AMBIENTLY_API_KEY,
+  unsafePublicLanRaw = process.env.AMBIENTLY_UNSAFE_PUBLIC_LAN
 ): boolean {
-  if (parseAllowedHosts(allowedHostsRaw).length > 0) {
-    return isHostAllowedByEnv(validHost, allowedHostsRaw);
+  const allowed = parseAllowedHosts(allowedHostsRaw);
+  const hasApiKey = Boolean((apiKeyRaw || '').trim());
+  const allowUnsafePublicLan = (unsafePublicLanRaw || '').trim().toLowerCase() === 'true';
+
+  if (allowed.length > 0) {
+    if (!isHostAllowedByEnv(validHost, allowedHostsRaw)) {
+      return false;
+    }
+    if (allowed.some(isPublicDomainHostEntry) && !hasApiKey && !allowUnsafePublicLan) {
+      if (process.env.AMBIENTLY_ALLOW_PRIVATE_FEEDS === 'true' && !warnedPublicLanRefusal) {
+        warnedPublicLanRefusal = true;
+        console.error(
+          '[ambiently-security] Refusing AMBIENTLY_ALLOW_PRIVATE_FEEDS=true because AMBIENTLY_ALLOWED_HOSTS includes a public domain without AMBIENTLY_API_KEY. Set AMBIENTLY_API_KEY (recommended) or AMBIENTLY_UNSAFE_PUBLIC_LAN=true to explicitly opt in.'
+        );
+      }
+      return false;
+    }
+    return true;
   }
-  if ((apiKeyRaw || '').trim()) return true;
+  if (hasApiKey) return true;
   const hostname = hostnameWithoutPort(validHost);
   if (hostname.startsWith('[') || net.isIPv4(hostname)) return true;
   return isHomeNetworkName(hostname);
@@ -179,6 +216,69 @@ const ACCEPT_GZIP_RE = /\bgzip\b(?!\s*;\s*q\s*=\s*0(?:\.0+)?(?:\s*,|\s*$))/i;
 function isLoopbackPeer(req: IncomingMessage): boolean {
   const peer = (req.socket?.remoteAddress || '').trim().toLowerCase();
   return peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1';
+}
+
+function isPrivateRfc1918Ipv4(ip: string): boolean {
+  if (!net.isIPv4(ip)) return false;
+  const parts = ip.split('.').map(Number);
+  if (parts[0] === 10) return true;
+  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+  if (parts[0] === 192 && parts[1] === 168) return true;
+  return false;
+}
+
+function isUlaIpv6(ip: string): boolean {
+  return net.isIPv6(ip) && /^f[cd][0-9a-f]{2}:/i.test(ip);
+}
+
+/**
+ * Only trust forwarded proxy headers when the direct TCP peer is loopback, RFC1918/ULA private,
+ * or explicitly listed in `AMBIENTLY_TRUSTED_PROXY_IPS`.
+ */
+export function isTrustedProxyPeer(
+  remoteAddress: string | undefined,
+  trustedProxyIpsRaw = process.env.AMBIENTLY_TRUSTED_PROXY_IPS
+): boolean {
+  const peer = (remoteAddress || '').trim().toLowerCase();
+  if (!peer) return false;
+  const ipv4 = peer.startsWith('::ffff:') ? peer.slice(7) : peer;
+  if (peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1' || ipv4.startsWith('127.')) {
+    return true;
+  }
+  if (isPrivateRfc1918Ipv4(ipv4) || isUlaIpv6(peer)) {
+    return true;
+  }
+  const extraTrusted = (trustedProxyIpsRaw || '')
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  return extraTrusted.includes(peer) || extraTrusted.includes(ipv4);
+}
+
+export function applyCspFrameAncestorsOverride(
+  cspValue: string,
+  overrideRaw = process.env.AMBIENTLY_FRAME_ANCESTORS
+): string {
+  const trimmed = (overrideRaw || '').trim();
+  if (!trimmed || /[;\r\n]/.test(trimmed)) {
+    return cspValue;
+  }
+  if (/\bframe-ancestors\b/i.test(cspValue)) {
+    return cspValue.replace(/\bframe-ancestors\s+[^;]+/i, `frame-ancestors ${trimmed}`);
+  }
+  return `${cspValue}; frame-ancestors ${trimmed}`;
+}
+
+export function buildHealthPayload(isLoopback: boolean): string {
+  if (!isLoopback) {
+    return JSON.stringify({ status: 'ok' });
+  }
+  return JSON.stringify({
+    status: 'ok',
+    version: APP_VERSION,
+    uptimeSec: Math.round(process.uptime()),
+    timestamp: new Date().toISOString(),
+  });
 }
 
 function appendVaryHeader(res: ServerResponse, token: string): void {
@@ -279,17 +379,19 @@ function firstHeaderValue(raw: string | string[] | undefined): string {
 }
 
 /**
- * Resolves the canonical client IP for rate limiting: ignores forwarded headers when untrusted,
+ * Resolves the canonical client IP for rate limiting: ignores forwarded headers when untrusted
+ * or when the TCP peer is not a trusted proxy (loopback, RFC1918/ULA, or AMBIENTLY_TRUSTED_PROXY_IPS),
  * reads rightmost X-Forwarded-For / X-Real-IP under `AMBIENTLY_TRUST_PROXY=true`, and trusts
  * `CF-Connecting-IP` only under `AMBIENTLY_TRUST_PROXY=cloudflare`.
  */
 export function resolveClientIpFromRequest(
   req: IncomingMessage,
-  trustProxyEnv = process.env.AMBIENTLY_TRUST_PROXY
+  trustProxyEnv = process.env.AMBIENTLY_TRUST_PROXY,
+  trustedProxyIpsRaw = process.env.AMBIENTLY_TRUSTED_PROXY_IPS
 ): string {
   const mode = getTrustProxyMode(trustProxyEnv);
   const peerIp = (req.socket?.remoteAddress || '').trim() || 'local';
-  if (mode === 'false') {
+  if (mode === 'false' || !isTrustedProxyPeer(req.socket?.remoteAddress, trustedProxyIpsRaw)) {
     return peerIp;
   }
   if (mode === 'cloudflare') {
@@ -307,11 +409,18 @@ export function resolveClientIpFromRequest(
   return realIp || peerIp;
 }
 
-function isHttpsRequest(req?: IncomingMessage): boolean {
+export function isHttpsRequest(
+  req?: IncomingMessage,
+  trustProxyEnv = process.env.AMBIENTLY_TRUST_PROXY,
+  trustedProxyIpsRaw = process.env.AMBIENTLY_TRUSTED_PROXY_IPS
+): boolean {
   if ((req?.socket as { encrypted?: boolean } | undefined)?.encrypted) {
     return true;
   }
-  if (!isTrustedProxyEnabled()) {
+  if (getTrustProxyMode(trustProxyEnv) === 'false') {
+    return false;
+  }
+  if (!isTrustedProxyPeer(req?.socket?.remoteAddress, trustedProxyIpsRaw)) {
     return false;
   }
   const rawProto = req?.headers['x-forwarded-proto'];
@@ -339,10 +448,15 @@ function applySecurityHeaders(
         (p.endsWith('/*') && urlPathname.startsWith(p.slice(0, -1)));
       if (matches) {
         for (const [name, value] of rule.headers) {
-          if (name.toLowerCase() === 'strict-transport-security' && !httpsReq) {
+          const lowerName = name.toLowerCase();
+          if (lowerName === 'strict-transport-security' && !httpsReq) {
             continue;
           }
-          res.setHeader(name, value);
+          const finalValue =
+            lowerName === 'content-security-policy'
+              ? applyCspFrameAncestorsOverride(value)
+              : value;
+          res.setHeader(name, finalValue);
         }
       }
     }
@@ -531,7 +645,7 @@ async function handleApiRoute(
       return;
     }
 
-    const trustProxy = isTrustedProxyEnabled();
+    const trustProxy = isTrustedProxyEnabled() && isTrustedProxyPeer(req.socket?.remoteAddress);
     const headers = new Headers();
     for (const [key, value] of Object.entries(req.headers)) {
       const lower = key.toLowerCase();
@@ -625,6 +739,7 @@ export function createAmbientlyServer(): http.Server {
   installAddressGuard();
   setHomeNetworkGate(() => homeNetworkScope.getStore() ?? false);
   const activeDistRoot = getDistRoot();
+  let inFlightApiRequests = 0;
   const server = http.createServer(async (req, res) => {
     const rawUrl = req.url || '/';
     let pathname = '/';
@@ -655,14 +770,9 @@ export function createAmbientlyServer(): http.Server {
       }
     }
 
-    // 1. Container & Raspberry Pi Kiosk Healthcheck
+    // 1. Container & Raspberry Pi Kiosk Healthcheck (full metadata only for loopback peers)
     if (pathname === '/api/health') {
-      const payload = JSON.stringify({
-        status: 'ok',
-        version: APP_VERSION,
-        uptimeSec: Math.round(process.uptime()),
-        timestamp: new Date().toISOString(),
-      });
+      const payload = buildHealthPayload(isLoopbackPeer(req));
       applySecurityHeaders(res, pathname, req);
       applyApiSecurityHeaders(res);
       res.writeHead(200, {
@@ -687,10 +797,25 @@ export function createAmbientlyServer(): http.Server {
       return;
     }
 
-    // 3. Serverless Proxy Endpoints (/api/* and /functions/api/*)
+    // 3. Serverless Proxy Endpoints (/api/* and /functions/api/*) with in-flight concurrency semaphore
     const apiMatch = pathname.match(/^(?:\/functions)?\/api\/([a-z0-9-]+)$/);
     if (apiMatch) {
-      await handleApiRoute(req, res, apiMatch[1]);
+      if (inFlightApiRequests >= MAX_CONCURRENT_API_REQUESTS) {
+        applyApiSecurityHeaders(res);
+        res.writeHead(503, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Retry-After': '5',
+          'Cache-Control': 'private, no-store',
+        });
+        res.end(JSON.stringify({ error: 'Server busy. Please retry shortly.' }));
+        return;
+      }
+      inFlightApiRequests += 1;
+      try {
+        await handleApiRoute(req, res, apiMatch[1]);
+      } finally {
+        inFlightApiRequests = Math.max(0, inFlightApiRequests - 1);
+      }
       return;
     }
 
@@ -734,6 +859,7 @@ export function createAmbientlyServer(): http.Server {
   server.headersTimeout = 15_000;
   server.requestTimeout = 30_000;
   server.keepAliveTimeout = 5_000;
+  server.maxConnections = MAX_SERVER_CONNECTIONS;
   return server;
 }
 
@@ -752,6 +878,15 @@ if (isMainEntry) {
       `🚀 Ambiently v${APP_VERSION} self-hosted server listening on http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`
     );
     if (
+      process.env.AMBIENTLY_ALLOW_PRIVATE_FEEDS === 'true' &&
+      hasPublicDomainInAllowedHosts(process.env.AMBIENTLY_ALLOWED_HOSTS) &&
+      !process.env.AMBIENTLY_API_KEY?.trim() &&
+      process.env.AMBIENTLY_UNSAFE_PUBLIC_LAN !== 'true'
+    ) {
+      console.error(
+        '[ambiently-security] Refusing AMBIENTLY_ALLOW_PRIVATE_FEEDS=true because AMBIENTLY_ALLOWED_HOSTS includes a public domain without AMBIENTLY_API_KEY. Set AMBIENTLY_API_KEY (recommended) or AMBIENTLY_UNSAFE_PUBLIC_LAN=true to explicitly opt in.'
+      );
+    } else if (
       process.env.AMBIENTLY_ALLOW_PRIVATE_FEEDS === 'true' &&
       parseAllowedHosts(process.env.AMBIENTLY_ALLOWED_HOSTS).length === 0 &&
       !process.env.AMBIENTLY_API_KEY?.trim()

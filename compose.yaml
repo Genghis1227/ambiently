@@ -23,8 +23,14 @@ services:
       # Optional: Comma-separated hostnames (or host:port) allowed to access this self-hosted instance.
       # Required if opening a private-feeds server under a public/custom domain name.
       - AMBIENTLY_ALLOWED_HOSTS=${AMBIENTLY_ALLOWED_HOSTS:-}
-      # Optional: Set to "true" only when running behind a trusted TLS reverse proxy (Caddy/Nginx/Cloudflare).
+      # Optional: Set to "true" or "cloudflare" only when running behind a trusted TLS reverse proxy.
       - AMBIENTLY_TRUST_PROXY=${AMBIENTLY_TRUST_PROXY:-false}
+      # Optional: Comma-separated extra reverse-proxy peer IPs trusted for forwarded headers (loopback/RFC1918/ULA are trusted automatically when AMBIENTLY_TRUST_PROXY is enabled).
+      - AMBIENTLY_TRUSTED_PROXY_IPS=${AMBIENTLY_TRUSTED_PROXY_IPS:-}
+      # Optional: Override CSP frame-ancestors (default: 'self') for self-hosted Home Assistant / Grafana embeds.
+      - AMBIENTLY_FRAME_ANCESTORS=${AMBIENTLY_FRAME_ANCESTORS:-}
+    mem_limit: 512m
+    pids_limit: 128
     read_only: true
     cap_drop:
       - ALL

@@ -242,56 +242,57 @@ describe('Phase 3 Interactive Home Assistant, Cameras & Now Playing', () => {
 
   it('executes HA service call, enforces LAN gate & MIME checks on cameras, and reads HA media_player', async () => {
     const requestedUrls: Array<{ url: string; method?: string; redirect?: RequestRedirect }> = [];
+    const mockHaFetch = async (url: string, init: RequestInit) => {
+      requestedUrls.push({ url, method: init.method, redirect: init.redirect });
+      if (url.endsWith('/api/services/light/toggle')) {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.endsWith('/api/states/light.kitchen')) {
+        return new Response(
+          JSON.stringify({ state: 'on', attributes: { friendly_name: 'Kitchen Light' } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/camera_proxy/camera.porch')) {
+        return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), {
+          status: 200,
+          headers: { 'Content-Type': 'image/jpeg' },
+        });
+      }
+      if (url.includes('/bad-svg')) {
+        return new Response('<svg/>', {
+          status: 200,
+          headers: { 'Content-Type': 'image/svg+xml' },
+        });
+      }
+      if (url.endsWith('/api/states/media_player.sonos')) {
+        return new Response(
+          JSON.stringify({
+            state: 'playing',
+            attributes: {
+              friendly_name: 'Living Room Sonos',
+              media_title: 'Midnight City',
+              media_artist: 'M83',
+              media_album_name: 'Hurry Up, Were Dreaming',
+              media_duration: 243,
+              media_position: 45,
+              entity_picture: '/api/media_player_proxy/media_player.sonos?token=abc',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/media_player_proxy/')) {
+        return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    };
     setGuardedFetch({
-      publicOnly: async () => new Response('unexpected', { status: 500 }),
-      privateAllowed: async (url, init) => {
-        requestedUrls.push({ url, method: init.method, redirect: init.redirect });
-        if (url.endsWith('/api/services/light/toggle')) {
-          return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
-        }
-        if (url.endsWith('/api/states/light.kitchen')) {
-          return new Response(
-            JSON.stringify({ state: 'on', attributes: { friendly_name: 'Kitchen Light' } }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-        if (url.endsWith('/api/camera_proxy/camera.porch')) {
-          return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), {
-            status: 200,
-            headers: { 'Content-Type': 'image/jpeg' },
-          });
-        }
-        if (url.includes('/bad-svg')) {
-          return new Response('<svg/>', {
-            status: 200,
-            headers: { 'Content-Type': 'image/svg+xml' },
-          });
-        }
-        if (url.endsWith('/api/states/media_player.sonos')) {
-          return new Response(
-            JSON.stringify({
-              state: 'playing',
-              attributes: {
-                friendly_name: 'Living Room Sonos',
-                media_title: 'Midnight City',
-                media_artist: 'M83',
-                media_album_name: 'Hurry Up, Were Dreaming',
-                media_duration: 243,
-                media_position: 45,
-                entity_picture: '/api/media_player_proxy/media_player.sonos?token=abc',
-              },
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-        if (url.includes('/api/media_player_proxy/')) {
-          return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
-            status: 200,
-            headers: { 'Content-Type': 'image/png' },
-          });
-        }
-        return new Response('not found', { status: 404 });
-      },
+      publicOnly: mockHaFetch,
+      privateAllowed: mockHaFetch,
     });
 
     // 1. Camera snapshot gated when AMBIENTLY_ALLOW_PRIVATE_FEEDS is unset

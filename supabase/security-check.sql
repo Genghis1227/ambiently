@@ -205,4 +205,29 @@ where config::text ilike '%x-plex-token=%'
      )
    ))
 
+union all
+select 'Board storage limit exceeds 25 MB', private.board_limit_bytes()::text
+where private.board_limit_bytes() > (25 * 1024 * 1024)::bigint
+
+union all
+select 'Dashboards title length constraint is missing', 'public.dashboards'
+where not exists (
+  select 1
+  from pg_constraint c
+  where c.conrelid = 'public.dashboards'::regclass
+    and c.conname = 'dashboards_title_length_check'
+)
+
+union all
+select 'get_my_invitations is missing LIMIT 50', 'public.get_my_invitations'
+where coalesce(pg_get_functiondef(to_regprocedure('public.get_my_invitations()')), '') !~* 'limit\s+50'
+
+union all
+select 'board_usage is missing authenticated authorization guard', 'private.board_usage'
+where coalesce(pg_get_functiondef(to_regprocedure('private.board_usage(text)')), '') not like '%can_read_dashboard%'
+
+union all
+select 'check_board_limits is missing recipient pending invite cap', 'private.check_board_limits'
+where coalesce(pg_get_functiondef(to_regprocedure('private.check_board_limits()')), '') not like '%recipient_pending_invite_limit%'
+
 order by 1, 2;

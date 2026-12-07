@@ -40,6 +40,7 @@ import {
   sanitizeKanbanEngineSnapshot,
   sanitizeMealPlannerSnapshot,
   sanitizeRoutinesSnapshot,
+  sanitizeSnapshotImageUrl,
 } from '../utils/snapshotSanitize';
 import { getWifiVaultKey } from '../utils/wifiQr';
 import {
@@ -359,7 +360,11 @@ export async function getSupabaseAsync(): Promise<SupabaseClient | null> {
   if (!supabaseClientPromise) {
     supabaseClientPromise = import('@supabase/supabase-js')
       .then(({ createClient }) => {
-        supabaseClient = createClient(url, anonKey);
+        supabaseClient = createClient(url, anonKey, {
+          auth: {
+            flowType: 'pkce',
+          },
+        });
         return supabaseClient;
       })
       .catch((err) => {
@@ -617,7 +622,7 @@ function attachRealtimeChannel(
           name: raw.name || 'Family Member',
           role: raw.role === 'parent' ? 'parent' : 'kid',
           color: raw.color || '#6b8f71',
-          avatarDataUrl: raw.avatar_data_url || undefined,
+          avatarDataUrl: sanitizeSnapshotImageUrl(raw.avatar_data_url),
           emoji: raw.emoji || undefined,
           createdAt: raw.created_at || new Date().toISOString(),
           updatedAt: raw.updated_at || new Date().toISOString(),

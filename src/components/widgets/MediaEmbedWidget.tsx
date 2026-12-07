@@ -65,9 +65,9 @@ function isEmbeddableUrl(rawUrl: string): boolean {
 // An embedded page can run its own scripts, play media and optionally open links in a new tab
 // (omitted when kiosk link lock is active), without navigating the dashboard or touching storage.
 const EMBED_SANDBOX_WITH_POPUPS =
-  'allow-scripts allow-same-origin allow-presentation allow-popups allow-forms';
+  'allow-scripts allow-same-origin allow-presentation allow-popups';
 const EMBED_SANDBOX_NO_POPUPS =
-  'allow-scripts allow-same-origin allow-presentation allow-forms';
+  'allow-scripts allow-same-origin allow-presentation';
 
 export const MediaEmbedWidget: React.FC<MediaEmbedWidgetProps> = ({
   preset: initialPreset = 'lofi',
@@ -389,7 +389,7 @@ export const MediaEmbedWidget: React.FC<MediaEmbedWidgetProps> = ({
             src={iframeSrc}
             title="Ambient Stream Embed"
             className="w-full h-full border-0"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+            allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; fullscreen"
             sandbox={activeSandbox}
             referrerPolicy="strict-origin-when-cross-origin"
           />

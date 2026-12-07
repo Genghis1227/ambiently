@@ -11,6 +11,16 @@ export { APP_VERSION };
 
 export const RELEASES: ReleaseEntry[] = [
   {
+    version: "v0.8.18",
+    date: "December 7, 2026",
+    title: "Phase 2 Edge, Client & Supabase Security Hardening",
+    highlights: [
+      "Server, Edge Proxy & Container Hardening: Refused private LAN feed access on public hostnames without AMBIENTLY_API_KEY, restricted forwarded proxy headers to trusted peers, added a 12-request /api/* concurrency semaphore and 512 MB / 128-PID Docker limits, tightened CSP with frame-ancestors 'self' (configurable via AMBIENTLY_FRAME_ANCESTORS), locked hop-0 public domains away from LAN resolution, and hardened payload/rate/parse bounds across /api/ical, /api/reader, /api/metadata, /api/rss, /api/web-proxy, /api/homelab, /api/finance, and /api/sports.",
+      "Client Auth, Embed, Plex & Smart-Home Protection: Always enforced Parent PIN on sensitive Home Assistant domains (lock, cover, alarm_control_panel), added Viewer (Read-Only) vs Editor invite roles and explicit board-switch confirmation in ShareBoardModal, removed clipboard-write and allow-forms from Media Embed iframes, enabled Supabase PKCE auth with Realtime avatar sanitization, and moved X-Plex-Token from API query strings to request headers.",
+      "Supabase Quota & Invitation Guardrails: Lowered per-board storage quotas to 25 MB, enforced a 120-character board title limit and 50-row invitation inbox bound, capped pending invitations at 20 per recipient email (HTTP 429), and guarded private.board_usage() with board-read authorization.",
+    ],
+  },
+  {
     version: "v0.8.17",
     date: "December 7, 2026",
     title: "Full-Stack Security Hardening & 24/7 Kiosk Performance Pass",
