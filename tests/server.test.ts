@@ -81,9 +81,13 @@ describe('Home network access only under names nobody else can own (DNS rebindin
     ]) {
       assert.equal(mayReachHomeNetwork(host, '', ''), false, `${host} must not be trusted`);
     }
-    // A list of names, or an API key, already keeps a rebinding page out
-    assert.equal(mayReachHomeNetwork('dashboard.example.com', 'dashboard.example.com', ''), true);
-    assert.equal(mayReachHomeNetwork('attacker.example', 'dashboard.example.com', ''), false);
+    // A list of local/IP names, or an API key (or explicit AMBIENTLY_UNSAFE_PUBLIC_LAN=true), keeps a rebinding page out;
+    // public domains in AMBIENTLY_ALLOWED_HOSTS refuse LAN reachability without AMBIENTLY_API_KEY or explicit opt-in.
+    assert.equal(mayReachHomeNetwork('dashboard.example.com', 'dashboard.example.com', ''), false);
+    assert.equal(mayReachHomeNetwork('dashboard.example.com', 'dashboard.example.com', 'some-key'), true);
+    assert.equal(mayReachHomeNetwork('dashboard.example.com', 'dashboard.example.com', '', 'true'), true);
+    assert.equal(mayReachHomeNetwork('ambiently.local', 'ambiently.local', ''), true);
+    assert.equal(mayReachHomeNetwork('attacker.example', 'dashboard.example.com', 'some-key'), false);
     assert.equal(mayReachHomeNetwork('attacker.example', '', 'some-key'), true);
     // Missing Host headers must not validate
     assert.equal(parseValidatedHostHeader(undefined), null);
@@ -291,10 +295,15 @@ describe('Standalone Ambiently HTTP Server (server/index.ts)', () => {
         assert.equal(res.json.lanBlockedByHost, undefined, host);
       }
 
-      // A name on AMBIENTLY_ALLOWED_HOSTS is trusted; other names never reach the functions
+      // A public domain on AMBIENTLY_ALLOWED_HOSTS without AMBIENTLY_API_KEY refuses LAN reachability,
+      // while AMBIENTLY_UNSAFE_PUBLIC_LAN=true explicitly opts in; unlisted names return 403.
       process.env.AMBIENTLY_ALLOWED_HOSTS = 'dashboard.example.com';
-      const listed = await requestWithHost(baseUrl, 'GET', '/api/homelab', `dashboard.example.com:${port}`);
-      assert.equal(listed.json.lanAllowed, true);
+      const listedRefused = await requestWithHost(baseUrl, 'GET', '/api/homelab', `dashboard.example.com:${port}`);
+      assert.equal(listedRefused.json.lanAllowed, false);
+      process.env.AMBIENTLY_UNSAFE_PUBLIC_LAN = 'true';
+      const listedOptIn = await requestWithHost(baseUrl, 'GET', '/api/homelab', `dashboard.example.com:${port}`);
+      assert.equal(listedOptIn.json.lanAllowed, true);
+      delete process.env.AMBIENTLY_UNSAFE_PUBLIC_LAN;
       const unlisted = await requestWithHost(baseUrl, 'GET', '/api/homelab', rebound);
       assert.equal(unlisted.status, 403);
       delete process.env.AMBIENTLY_ALLOWED_HOSTS;
@@ -376,7 +385,7 @@ describe('Standalone Ambiently HTTP Server (server/index.ts)', () => {
       assert.equal(untrustedLan.status, 400);
       assert.match(untrustedLan.json.error, /AMBIENTLY_ALLOWED_HOSTS/);
 
-      // 2. Trusted host caches a split-horizon HTTPS calendar via the private dispatcher
+      // 2. Public domains MUST always use publicOnly on hop 0 even when AMBIENTLY_ALLOW_PRIVATE_FEEDS=true
       const trustedSplit = await requestWithHost(
         baseUrl,
         'GET',
@@ -384,9 +393,10 @@ describe('Standalone Ambiently HTTP Server (server/index.ts)', () => {
         trustedHost
       );
       assert.equal(trustedSplit.status, 200);
-      assert.equal(trustedSplit.json.events[0]?.summary, 'private-split-event');
+      assert.equal(trustedSplit.json.events[0]?.summary, 'public-event');
+      assert.equal(publicCalls, 1);
 
-      // Untrusted Host must NOT receive the 'lan'-scoped cache entry; it must use publicOnly
+      // Untrusted Host also uses publicOnly and never touches privateAllowed
       const untrustedSplit = await requestWithHost(
         baseUrl,
         'GET',
@@ -395,7 +405,8 @@ describe('Standalone Ambiently HTTP Server (server/index.ts)', () => {
       );
       assert.equal(untrustedSplit.status, 200);
       assert.equal(untrustedSplit.json.events[0]?.summary, 'public-event');
-      assert.equal(publicCalls, 1);
+      assert.equal(publicCalls, 2);
+      assert.equal(privateCalls, 1);
     } finally {
       setGuardedFetch(null);
       resetApiRateLimitsForTests();

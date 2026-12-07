@@ -4,6 +4,7 @@
 import { parseHTML } from 'linkedom';
 import { Readability } from '@mozilla/readability';
 import {
+  checkPublicHttpsUrl,
   fetchExternal,
   externalFetchErrorResponse,
   refuseOtherSites,
@@ -61,9 +62,18 @@ interface PagesContext {
 const PRIMARY_READER_USER_AGENTS = [
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Ambiently-Reader/1.0 (+https://dashboard.trinhism.com)',
   'Ambiently-Display/1.0 (+https://dashboard.trinhism.com)',
-  'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
-  'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.html)',
 ];
+
+function validatePublicHttpsImageUrl(raw: string, baseUrl: string): string | null {
+  try {
+    const resolved = new URL(raw, baseUrl).href;
+    const sanitized = sanitizeExternalHttpUrl(resolved);
+    if (!sanitized) return null;
+    return checkPublicHttpsUrl(sanitized, undefined, false).href;
+  } catch {
+    return null;
+  }
+}
 
 const BOILERPLATE_STUB_PATTERNS = [
   /New York Times content is made available for your personal, non-commercial\s+use subject to our Terms of Service/i,
@@ -92,7 +102,7 @@ async function fetchPageWithFallback(
     if (remainingMs <= 1000) break;
     try {
       const res = await fetchExternal(normalizedUrl, {
-        maxBytes: 10 * 1024 * 1024, // 10 MB cap
+        maxBytes: 4 * 1024 * 1024, // 4 MB cap
         timeoutMs: Math.min(12_000, remainingMs),
         signal,
         headers: {
@@ -221,11 +231,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
 
     let absoluteLeadImage: string | null = null;
     if (ogImage) {
-      try {
-        absoluteLeadImage = sanitizeExternalHttpUrl(new URL(ogImage, finalUrl).href);
-      } catch {
-        absoluteLeadImage = null;
-      }
+      absoluteLeadImage = validatePublicHttpsImageUrl(ogImage, finalUrl);
     }
 
     // 2. Extract JSON-LD articleBody if embedded in structured data
@@ -316,17 +322,12 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
         continue;
       }
 
-      try {
-        const safeImgUrl = sanitizeExternalHttpUrl(new URL(src, finalUrl).href);
-        if (!safeImgUrl) {
-          img.remove();
-          continue;
-        }
-        img.setAttribute('src', safeImgUrl);
-      } catch {
+      const safeImgUrl = validatePublicHttpsImageUrl(src, finalUrl);
+      if (!safeImgUrl) {
         img.remove();
         continue;
       }
+      img.setAttribute('src', safeImgUrl);
       img.removeAttribute('srcset');
       img.removeAttribute('data-srcset');
       img.removeAttribute('data-src');

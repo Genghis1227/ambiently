@@ -3,6 +3,7 @@
 
 import ICAL from 'ical.js';
 import {
+  checkApiRateLimit,
   checkPublicHttpsUrl,
   externalFetchErrorResponse,
   fetchExternal,
@@ -22,6 +23,7 @@ const STALE_IF_ERROR_SECONDS = 12 * 60 * 60; // 12 hours stale-if-error retentio
 const MIN_MANUAL_REFRESH_MS = 60 * 1000; // 60s floor so rapid manual refreshes can't rate-limit a private URL
 const DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 15 * 60; // 15m server cooldown on HTTP 429
 const DEFAULT_SERVER_ERROR_COOLDOWN_SECONDS = 5 * 60; // 5m server cooldown on 5xx / timeout
+const MAX_COLD_NEGATIVE_EDGE_COOLDOWN_SECONDS = 120; // cap cold-cache negative cooldowns written to edge cache
 const MAX_MEMORY_CACHE_ENTRIES = 64;
 const MAX_MEMORY_CACHE_BYTES = 16 * 1024 * 1024; // 16 MB total RAM cap for in-memory iCal cache
 const MAX_SERIALIZED_EVENTS_BYTES = 3 * 1024 * 1024; // 3 MB per-calendar serialized JSON cap
@@ -130,10 +132,14 @@ async function readServerCache(cacheKeyHash: string): Promise<ServerCalendarCach
 
 async function writeServerCache(cacheKeyHash: string, entry: ServerCalendarCacheEntry): Promise<void> {
   const nowMs = Date.now();
-  const storageTtlSeconds = Math.max(
+  let storageTtlSeconds = Math.max(
     60,
     Math.round((Math.max(entry.staleUntil, entry.cooldownUntil ?? 0) - nowMs) / 1000)
   );
+  const isColdNegativeCooldown = !entry.payload && Boolean(entry.cooldownUntil);
+  if (isColdNegativeCooldown) {
+    storageTtlSeconds = Math.min(storageTtlSeconds, MAX_COLD_NEGATIVE_EDGE_COOLDOWN_SECONDS);
+  }
 
   setMemoryCacheEntry(cacheKeyHash, entry);
 
@@ -179,6 +185,8 @@ function jsonNoStoreResponse(body: string, status: number = 200): Response {
 const MAX_OCCURRENCES_SCANNED = 20000;
 const MAX_TOTAL_OCCURRENCES_SCANNED = 50000;
 const MAX_PARSED_EVENTS = 5000;
+const MAX_VEVENTS_PROCESSED = 10_000;
+const MAX_PARSE_WALL_CLOCK_MS = 2500;
 
 function isCancelled(component: any): boolean {
   return String(component.getFirstPropertyValue('status') || '').toUpperCase() === 'CANCELLED';
@@ -255,6 +263,11 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
   const url = new URL(context.request.url);
   const icsUrl = url.searchParams.get('url');
   const forceRefresh = url.searchParams.get('refresh') === '1';
+
+  if (forceRefresh) {
+    const refreshLimited = checkApiRateLimit(context.request, '/api/ical:refresh', 5, 60_000);
+    if (refreshLimited) return refreshLimited;
+  }
 
   if (!icsUrl) {
     return jsonNoStoreResponse(JSON.stringify({ error: 'Missing "url" query parameter' }), 400);
@@ -365,12 +378,14 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
         return { status: 200, body: existingEntry.payload };
       }
 
-      // Cold cache hit rate-limit: persist negative cooldown so remounts/other screens don't pile on
+      // Cold cache hit rate-limit: persist bounded negative cooldown (<= 120s) so remounts/other screens don't pile on
+      const coldCooldownSec = Math.min(cooldownSec, MAX_COLD_NEGATIVE_EDGE_COOLDOWN_SECONDS);
+      const coldCooldownUntil = reqStartMs + coldCooldownSec * 1000;
       await writeServerCache(cacheKeyHash, {
         fetchedAt: reqStartMs,
         freshUntil: reqStartMs,
-        staleUntil: cooldownUntil,
-        cooldownUntil,
+        staleUntil: coldCooldownUntil,
+        cooldownUntil: coldCooldownUntil,
         cooldownStatus: status,
         cooldownError: errorMsg,
       });
@@ -379,7 +394,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
         status,
         body: JSON.stringify({
           error: errorMsg,
-          retryAfterSeconds: cooldownSec,
+          retryAfterSeconds: coldCooldownSec,
         }),
       };
     };
@@ -398,11 +413,11 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
         }
       }
 
-      // Checks the address and every redirect, waits at most 15 seconds and reads at most 15 MB
+      // Checks the address and every redirect, waits at most 15 seconds and reads at most 5 MB
       const fetchRes = await fetchExternal(normalizedUrl, {
         // A home-network calendar or feed server is allowed only when the self-hosted server opts in
         allowPrivateNetwork: true,
-        maxBytes: 15 * 1024 * 1024,
+        maxBytes: 5 * 1024 * 1024,
         timeoutMs: 15_000,
         signal: context.request.signal,
         headers: conditionalHeaders,
@@ -458,9 +473,14 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
           body: JSON.stringify({ error: "That link didn't return a calendar file. Use the calendar's iCal (.ics) address." }),
         };
       }
+      const parseDeadlineMs = Date.now() + MAX_PARSE_WALL_CLOCK_MS;
       const jcalData = ICAL.parse(icsText);
       const comp = new ICAL.Component(jcalData);
-      const vevents = comp.getAllSubcomponents('vevent');
+      const allVevents = comp.getAllSubcomponents('vevent');
+      const vevents =
+        allVevents.length > MAX_VEVENTS_PROCESSED
+          ? allVevents.slice(0, MAX_VEVENTS_PROCESSED)
+          : allVevents;
 
       const parsedEvents: any[] = [];
       let estimatedOutputBytes = 64;
@@ -470,6 +490,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       const overridesByUid = new Map<string, any[]>();
       const repeatingUids = new Set<string>();
       for (const v of vevents) {
+        if (Date.now() > parseDeadlineMs) break;
         const uid = String(v.getFirstPropertyValue('uid') || '');
         if (v.hasProperty('recurrence-id')) {
           let list = overridesByUid.get(uid);
@@ -489,7 +510,8 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
         if (
           parsedEvents.length >= MAX_PARSED_EVENTS ||
           totalScanned >= MAX_TOTAL_OCCURRENCES_SCANNED ||
-          estimatedOutputBytes >= MAX_SERIALIZED_EVENTS_BYTES
+          estimatedOutputBytes >= MAX_SERIALIZED_EVENTS_BYTES ||
+          Date.now() > parseDeadlineMs
         ) {
           break;
         }
@@ -523,6 +545,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
             ) {
               scanned++;
               totalScanned++;
+              if ((totalScanned & 63) === 0 && Date.now() > parseDeadlineMs) break;
               // Cheap skip for occurrences long before the window. The year of margin leaves room
               // for an override that moves an old occurrence into it.
               if (nextTime.year < rangeStart.getUTCFullYear() - 1) continue;

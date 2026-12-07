@@ -283,15 +283,20 @@ export function refuseOtherSites(
     }
   }
 
+  const globalLimited = checkApiRateLimit(request, 'global-api', 240, 60_000);
+  if (globalLimited) return globalLimited;
+
   let normalizedBucketPath = parsedUrl.pathname;
   try {
     normalizedBucketPath = decodeURIComponent(normalizedBucketPath);
   } catch {
     // keep raw pathname if malformed percent-encoding
   }
-  normalizedBucketPath = normalizedBucketPath
-    .toLowerCase()
-    .replace(/^\/functions(?=\/api\/)/, '');
+  normalizedBucketPath =
+    normalizedBucketPath
+      .toLowerCase()
+      .replace(/^\/functions(?=\/api\/)/, '')
+      .replace(/\/+$/, '') || '/';
 
   return checkApiRateLimit(
     request,
@@ -429,8 +434,7 @@ function isBlockedAddressError(err: unknown): boolean {
   return false;
 }
 
-function isPrivateOrHomeTargetUrl(url: URL): boolean {
-  if (url.protocol === 'http:') return true;
+export function isPrivateOrHomeTargetUrl(url: URL): boolean {
   const host = url.hostname.toLowerCase().replace(/\.$/, '');
   if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
     return matchesIpv4Ranges(host, LAN_IPV4);
@@ -444,10 +448,10 @@ export async function fetchExternal(rawUrl: string, options: ExternalFetchOption
   const allowPrivateNetwork = Boolean(options.allowPrivateNetwork);
   let url = checkPublicHttpsUrl(rawUrl, allowedHosts, allowPrivateNetwork);
   const initialAllowsLan = allowPrivateNetwork && !allowedHosts && isHomeNetworkAllowed();
-  // Lock redirect hops to public HTTPS whenever hop 0 is a public HTTPS internet host so a public
-  // feed/probe target cannot pivot into LAN/Tailscale or downgrade to plaintext HTTP via 302.
-  const allowPrivateOnRedirects = initialAllowsLan && isPrivateOrHomeTargetUrl(url);
-  let allowLanForHop = initialAllowsLan;
+  // Only allow private/LAN socket resolution when the target URL itself is a private RFC1918/CGNAT IP
+  // or home-network name — so a public domain can never resolve to a LAN IP on hop 0 or via 302.
+  const allowPrivateForTarget = initialAllowsLan && isPrivateOrHomeTargetUrl(url);
+  let allowLanForHop = allowPrivateForTarget;
   let method = options.method || 'GET';
   let body = options.body;
 
@@ -482,12 +486,12 @@ export async function fetchExternal(rawUrl: string, options: ExternalFetchOption
           url = checkPublicHttpsUrl(
             new URL(location, url).toString(),
             allowedHosts,
-            allowPrivateOnRedirects
+            allowPrivateForTarget
           );
         } catch (err) {
           throw new ExternalFetchError(`Redirected to an address that isn't allowed: ${(err as Error).message}`, 502);
         }
-        allowLanForHop = allowPrivateOnRedirects;
+        allowLanForHop = allowPrivateForTarget;
         // Like a browser, follow a redirect with a plain GET
         method = 'GET';
         body = undefined;

@@ -134,7 +134,7 @@ async function fetchPageWithFallback(
     if (signal?.aborted) break;
     try {
       const res = await fetchExternal(normalizedUrl, {
-        maxBytes: 15 * 1024 * 1024, // 15 MB cap
+        maxBytes: 5 * 1024 * 1024, // 5 MB cap
         timeoutMs: 12_000,
         signal,
         headers: {
