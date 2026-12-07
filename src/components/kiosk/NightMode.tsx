@@ -17,7 +17,7 @@ export const NightMode: React.FC<NightModeProps> = ({
   onWake,
 }) => {
   const { hour12 } = useTimePrefs();
-  const time = useSharedClock('10s', enabled && style === 'oled_clock');
+  const time = useSharedClock('minute', enabled && style === 'oled_clock');
   // Pixel shift offset to avoid OLED burn-in
   const [pixelShift, setPixelShift] = useState({ x: 0, y: 0 });
 

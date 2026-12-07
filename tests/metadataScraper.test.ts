@@ -162,7 +162,7 @@ describe('Unified Metadata & Recipe Scraper (/api/metadata)', () => {
           headers: { Origin: 'null', 'Sec-Fetch-Site': 'same-origin' },
         }),
       });
-      assert.equal(res.status, 200);
+      assert.equal(res.status, 403);
       assert.equal(res.headers.get('access-control-allow-origin'), null);
     } finally {
       setGuardedFetch(null);

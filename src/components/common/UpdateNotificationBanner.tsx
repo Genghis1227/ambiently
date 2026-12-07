@@ -3,8 +3,11 @@ import { Sparkles, RotateCw, X } from 'lucide-react';
 import { useUpdateChecker } from '../../services/updateChecker';
 
 export const UpdateNotificationBanner: React.FC = () => {
-  const { isUpdateAvailable, isDismissed, latestVersion, applyUpdate, dismissUpdate } =
-    useUpdateChecker();
+  const isUpdateAvailable = useUpdateChecker((s) => s.isUpdateAvailable);
+  const isDismissed = useUpdateChecker((s) => s.isDismissed);
+  const latestVersion = useUpdateChecker((s) => s.latestVersion);
+  const applyUpdate = useUpdateChecker((s) => s.applyUpdate);
+  const dismissUpdate = useUpdateChecker((s) => s.dismissUpdate);
 
   if (!isUpdateAvailable || isDismissed) return null;
 

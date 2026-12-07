@@ -271,10 +271,10 @@ const MemoizedCanvasWidgetBody: React.FC<CanvasWidgetBodyProps> = React.memo(({
 }) => {
   const handleConfigUpdate = useCallback(
     (updates: Record<string, any>) => {
-      if (!canUpdateWidget) return;
+      if (!canUpdateWidget || isCanvasLocked) return;
       onUpdateWidgetConfig(widget.id, { ...widget.config, ...updates });
     },
-    [canUpdateWidget, onUpdateWidgetConfig, widget.id, widget.config]
+    [canUpdateWidget, isCanvasLocked, onUpdateWidgetConfig, widget.id, widget.config]
   );
 
   const handleOpenSettings = useMemo(

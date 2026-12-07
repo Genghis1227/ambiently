@@ -42,7 +42,7 @@ export const WorldClockWidget: React.FC<WorldClockWidgetProps> = ({
 }) => {
   const { hour12 } = useTimePrefs();
   const { isCanvasOccluded } = useDisplayActivity();
-  const now = useSharedClock(showSeconds ? 'second' : '10s', !isCanvasOccluded);
+  const now = useSharedClock(showSeconds ? 'second' : 'minute', !isCanvasOccluded);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
 

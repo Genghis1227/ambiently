@@ -23,6 +23,12 @@ const MIN_MANUAL_REFRESH_MS = 60 * 1000; // 60s floor so rapid manual refreshes 
 const DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 15 * 60; // 15m server cooldown on HTTP 429
 const DEFAULT_SERVER_ERROR_COOLDOWN_SECONDS = 5 * 60; // 5m server cooldown on 5xx / timeout
 const MAX_MEMORY_CACHE_ENTRIES = 64;
+const MAX_MEMORY_CACHE_BYTES = 16 * 1024 * 1024; // 16 MB total RAM cap for in-memory iCal cache
+const MAX_SERIALIZED_EVENTS_BYTES = 3 * 1024 * 1024; // 3 MB per-calendar serialized JSON cap
+const MAX_UID_LEN = 256;
+const MAX_SUMMARY_LEN = 512;
+const MAX_LOCATION_LEN = 512;
+const MAX_DESCRIPTION_LEN = 4096;
 
 interface ServerCalendarCacheEntry {
   payload?: string;
@@ -37,7 +43,43 @@ interface ServerCalendarCacheEntry {
 }
 
 const memoryResponseCache = new Map<string, ServerCalendarCacheEntry>();
+let memoryResponseCacheBytes = 0;
 const inFlightServerRequests = new Map<string, Promise<{ status: number; body: string }>>();
+
+function estimateEntryBytes(entry: ServerCalendarCacheEntry): number {
+  return (entry.payload?.length ?? 0) * 2 + 256;
+}
+
+function setMemoryCacheEntry(cacheKeyHash: string, entry: ServerCalendarCacheEntry): void {
+  const existing = memoryResponseCache.get(cacheKeyHash);
+  if (existing) {
+    memoryResponseCacheBytes = Math.max(0, memoryResponseCacheBytes - estimateEntryBytes(existing));
+    memoryResponseCache.delete(cacheKeyHash);
+  }
+  const entryBytes = estimateEntryBytes(entry);
+  if (entryBytes > MAX_MEMORY_CACHE_BYTES) {
+    return;
+  }
+  while (
+    memoryResponseCache.size >= MAX_MEMORY_CACHE_ENTRIES ||
+    memoryResponseCacheBytes + entryBytes > MAX_MEMORY_CACHE_BYTES
+  ) {
+    const oldestKey = memoryResponseCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = memoryResponseCache.get(oldestKey);
+    if (oldest) {
+      memoryResponseCacheBytes = Math.max(0, memoryResponseCacheBytes - estimateEntryBytes(oldest));
+    }
+    memoryResponseCache.delete(oldestKey);
+  }
+  memoryResponseCache.set(cacheKeyHash, entry);
+  memoryResponseCacheBytes += entryBytes;
+}
+
+function clipEventField(raw: unknown, maxLen: number, fallback = ''): string {
+  const str = typeof raw === 'string' ? raw : raw == null ? fallback : String(raw);
+  return str.length > maxLen ? str.slice(0, maxLen) : str;
+}
 
 async function sha256Hex(input: string): Promise<string> {
   const bytes = new TextEncoder().encode(input);
@@ -64,6 +106,7 @@ async function readServerCache(cacheKeyHash: string): Promise<ServerCalendarCach
     if (nowMs < maxValid) {
       return mem;
     }
+    memoryResponseCacheBytes = Math.max(0, memoryResponseCacheBytes - estimateEntryBytes(mem));
     memoryResponseCache.delete(cacheKeyHash);
   }
 
@@ -78,7 +121,7 @@ async function readServerCache(cacheKeyHash: string): Promise<ServerCalendarCach
     if (!parsed || typeof parsed !== 'object') return null;
     const maxValid = Math.max(parsed.staleUntil || 0, parsed.cooldownUntil ?? 0);
     if (nowMs >= maxValid) return null;
-    memoryResponseCache.set(cacheKeyHash, parsed);
+    setMemoryCacheEntry(cacheKeyHash, parsed);
     return parsed;
   } catch {
     return null;
@@ -92,13 +135,7 @@ async function writeServerCache(cacheKeyHash: string, entry: ServerCalendarCache
     Math.round((Math.max(entry.staleUntil, entry.cooldownUntil ?? 0) - nowMs) / 1000)
   );
 
-  if (memoryResponseCache.has(cacheKeyHash)) {
-    memoryResponseCache.delete(cacheKeyHash);
-  } else if (memoryResponseCache.size >= MAX_MEMORY_CACHE_ENTRIES) {
-    const oldestKey = memoryResponseCache.keys().next().value;
-    if (oldestKey !== undefined) memoryResponseCache.delete(oldestKey);
-  }
-  memoryResponseCache.set(cacheKeyHash, entry);
+  setMemoryCacheEntry(cacheKeyHash, entry);
 
   const edgeCache = getEdgeCache();
   if (!edgeCache) return;
@@ -367,6 +404,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
         allowPrivateNetwork: true,
         maxBytes: 15 * 1024 * 1024,
         timeoutMs: 15_000,
+        signal: context.request.signal,
         headers: conditionalHeaders,
       });
 
@@ -425,6 +463,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       const vevents = comp.getAllSubcomponents('vevent');
 
       const parsedEvents: any[] = [];
+      let estimatedOutputBytes = 64;
 
       // A moved or edited instance of a repeating event is its own VEVENT with the series' UID and a
       // RECURRENCE-ID. Group them so the series can apply them instead of listing them twice.
@@ -433,7 +472,12 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       for (const v of vevents) {
         const uid = String(v.getFirstPropertyValue('uid') || '');
         if (v.hasProperty('recurrence-id')) {
-          overridesByUid.set(uid, [...(overridesByUid.get(uid) || []), v]);
+          let list = overridesByUid.get(uid);
+          if (!list) {
+            list = [];
+            overridesByUid.set(uid, list);
+          }
+          list.push(v);
         } else if (v.hasProperty('rrule') || v.hasProperty('rdate')) {
           repeatingUids.add(uid);
         }
@@ -442,7 +486,11 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       let totalScanned = 0;
 
       for (const v of vevents) {
-        if (parsedEvents.length >= MAX_PARSED_EVENTS || totalScanned >= MAX_TOTAL_OCCURRENCES_SCANNED) {
+        if (
+          parsedEvents.length >= MAX_PARSED_EVENTS ||
+          totalScanned >= MAX_TOTAL_OCCURRENCES_SCANNED ||
+          estimatedOutputBytes >= MAX_SERIALIZED_EVENTS_BYTES
+        ) {
           break;
         }
         try {
@@ -470,7 +518,8 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
               (nextTime = iter.next()) &&
               scanned < MAX_OCCURRENCES_SCANNED &&
               totalScanned < MAX_TOTAL_OCCURRENCES_SCANNED &&
-              parsedEvents.length < MAX_PARSED_EVENTS
+              parsedEvents.length < MAX_PARSED_EVENTS &&
+              estimatedOutputBytes < MAX_SERIALIZED_EVENTS_BYTES
             ) {
               scanned++;
               totalScanned++;
@@ -503,15 +552,21 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
                   endStr = occ.endDate ? occEnd.toISOString() : null;
                 }
 
-                parsedEvents.push({
-                  uid: `${event.uid || Math.random().toString()}-${occ.startDate.toICALString()}`,
-                  summary: occ.item.summary || event.summary || 'Untitled Event',
-                  description: occ.item.description || event.description || '',
-                  location: occ.item.location || event.location || '',
+                const item = {
+                  uid: clipEventField(
+                    `${event.uid || Math.random().toString()}-${occ.startDate.toICALString()}`,
+                    MAX_UID_LEN
+                  ),
+                  summary: clipEventField(occ.item.summary || event.summary || 'Untitled Event', MAX_SUMMARY_LEN, 'Untitled Event'),
+                  description: clipEventField(occ.item.description || event.description || '', MAX_DESCRIPTION_LEN),
+                  location: clipEventField(occ.item.location || event.location || '', MAX_LOCATION_LEN),
                   start: startStr,
                   end: endStr,
                   isAllDay: occIsAllDay,
-                });
+                };
+                estimatedOutputBytes +=
+                  item.uid.length + item.summary.length + item.description.length + item.location.length + 128;
+                parsedEvents.push(item);
               }
             }
           } else {
@@ -533,15 +588,18 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
                 endStr = event.endDate ? evtEnd.toISOString() : null;
               }
 
-              parsedEvents.push({
-                uid: event.uid || Math.random().toString(),
-                summary: event.summary || 'Untitled Event',
-                description: event.description || '',
-                location: event.location || '',
+              const item = {
+                uid: clipEventField(event.uid || Math.random().toString(), MAX_UID_LEN),
+                summary: clipEventField(event.summary || 'Untitled Event', MAX_SUMMARY_LEN, 'Untitled Event'),
+                description: clipEventField(event.description || '', MAX_DESCRIPTION_LEN),
+                location: clipEventField(event.location || '', MAX_LOCATION_LEN),
                 start: startStr,
                 end: endStr,
                 isAllDay,
-              });
+              };
+              estimatedOutputBytes +=
+                item.uid.length + item.summary.length + item.description.length + item.location.length + 128;
+              parsedEvents.push(item);
             }
           }
         } catch {

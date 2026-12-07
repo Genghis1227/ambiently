@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useKanbanStore } from '../../stores/useKanbanStore';
 import { useDashboardStore } from '../../store/dashboardStore';
+import { isCanvasPinLocked } from '../../utils/pinValidation';
 import {
   KANBAN_COLUMNS,
   resolveWidgetActiveBoardId,
@@ -92,10 +93,12 @@ export const KanbanBoardView: React.FC<KanbanBoardViewProps> = ({
 
   const handleSelectBoard = (nextBoardId: string) => {
     setLocalBoardId(nextBoardId);
-    onUpdateConfig?.({
-      widgetInstanceId: widgetId,
-      activeBoardId: nextBoardId,
-    });
+    if (!isCanvasPinLocked(useDashboardStore.getState().settings)) {
+      onUpdateConfig?.({
+        widgetInstanceId: widgetId,
+        activeBoardId: nextBoardId,
+      });
+    }
   };
 
   // Sub-modals state
@@ -234,12 +237,14 @@ export const KanbanBoardView: React.FC<KanbanBoardViewProps> = ({
             isLight={isLight}
             isNightMode={isNightMode}
             onSelectBoard={handleSelectBoard}
-            onCreateBoard={() =>
-              setBoardModalState({ open: true, mode: 'create' })
-            }
-            onEditBoard={(id) =>
-              setBoardModalState({ open: true, mode: 'edit', boardId: id })
-            }
+            onCreateBoard={() => {
+              if (isCanvasPinLocked(useDashboardStore.getState().settings)) return;
+              setBoardModalState({ open: true, mode: 'create' });
+            }}
+            onEditBoard={(id) => {
+              if (isCanvasPinLocked(useDashboardStore.getState().settings)) return;
+              setBoardModalState({ open: true, mode: 'edit', boardId: id });
+            }}
           />
 
           {activeBoard && (
@@ -540,6 +545,7 @@ export const KanbanBoardView: React.FC<KanbanBoardViewProps> = ({
           onCancel={() => setConfirmClearDoneOpen(false)}
           onConfirm={async () => {
             setConfirmClearDoneOpen(false);
+            if (isCanvasPinLocked(useDashboardStore.getState().settings)) return;
             await clearDoneCards(activeBoard.id);
           }}
         />

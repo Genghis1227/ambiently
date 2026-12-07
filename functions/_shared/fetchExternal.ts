@@ -271,24 +271,31 @@ export function refuseOtherSites(
   if (origin !== null) {
     const method = (request.method || 'GET').toUpperCase();
     const expectedOrigin = parsedUrl.origin;
-    if (method !== 'GET' && method !== 'HEAD') {
-      if (origin !== expectedOrigin) {
-        return new Response(JSON.stringify({ error: 'Cross-origin state-changing requests are not allowed.' }), {
-          status: 403,
-          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
-        });
-      }
-    } else if (origin !== 'null' && origin !== expectedOrigin) {
-      return new Response(JSON.stringify({ error: 'Requests from other websites are not allowed.' }), {
+    if (origin !== expectedOrigin) {
+      const errorMsg =
+        method !== 'GET' && method !== 'HEAD'
+          ? 'Cross-origin state-changing requests are not allowed.'
+          : 'Requests from other websites are not allowed.';
+      return new Response(JSON.stringify({ error: errorMsg }), {
         status: 403,
         headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
       });
     }
   }
 
+  let normalizedBucketPath = parsedUrl.pathname;
+  try {
+    normalizedBucketPath = decodeURIComponent(normalizedBucketPath);
+  } catch {
+    // keep raw pathname if malformed percent-encoding
+  }
+  normalizedBucketPath = normalizedBucketPath
+    .toLowerCase()
+    .replace(/^\/functions(?=\/api\/)/, '');
+
   return checkApiRateLimit(
     request,
-    options?.bucket || parsedUrl.pathname,
+    options?.bucket || normalizedBucketPath,
     options?.maxRequestsPerMinute ?? 120,
     60_000
   );
@@ -305,6 +312,7 @@ export interface ExternalFetchOptions {
   headers?: Record<string, string>;
   body?: string;
   responseType?: 'text' | 'bytes';
+  signal?: AbortSignal;
 }
 
 export interface ExternalFetchResult {
@@ -421,20 +429,41 @@ function isBlockedAddressError(err: unknown): boolean {
   return false;
 }
 
+function isPrivateOrHomeTargetUrl(url: URL): boolean {
+  if (url.protocol === 'http:') return true;
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    return matchesIpv4Ranges(host, LAN_IPV4);
+  }
+  return isHomeNetworkName(host);
+}
+
 /** Fetches an address a user chose, following redirects only to addresses that pass the same check. */
 export async function fetchExternal(rawUrl: string, options: ExternalFetchOptions): Promise<ExternalFetchResult> {
-  const { maxBytes, timeoutMs = 10_000, maxRedirects = 5, allowedHosts } = options;
+  const { maxBytes, timeoutMs = 10_000, maxRedirects = 5, allowedHosts, signal: externalSignal } = options;
   const allowPrivateNetwork = Boolean(options.allowPrivateNetwork);
   let url = checkPublicHttpsUrl(rawUrl, allowedHosts, allowPrivateNetwork);
-  const allowLan = allowPrivateNetwork && !allowedHosts && isHomeNetworkAllowed();
-  const doFetch: GuardedFetch = (allowLan ? guardedFetchPrivateAllowed : guardedFetchPublic) ?? fetch;
+  const initialAllowsLan = allowPrivateNetwork && !allowedHosts && isHomeNetworkAllowed();
+  // Lock redirect hops to public HTTPS whenever hop 0 is a public HTTPS internet host so a public
+  // feed/probe target cannot pivot into LAN/Tailscale or downgrade to plaintext HTTP via 302.
+  const allowPrivateOnRedirects = initialAllowsLan && isPrivateOrHomeTargetUrl(url);
+  let allowLanForHop = initialAllowsLan;
   let method = options.method || 'GET';
   let body = options.body;
 
   const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     for (let hop = 0; ; hop++) {
+      const doFetch: GuardedFetch = (allowLanForHop ? guardedFetchPrivateAllowed : guardedFetchPublic) ?? fetch;
       const res = await doFetch(url.toString(), {
         method,
         body,
@@ -450,10 +479,15 @@ export async function fetchExternal(rawUrl: string, options: ExternalFetchOption
           throw new ExternalFetchError('Too many redirects.', 502);
         }
         try {
-          url = checkPublicHttpsUrl(new URL(location, url).toString(), allowedHosts, allowPrivateNetwork);
+          url = checkPublicHttpsUrl(
+            new URL(location, url).toString(),
+            allowedHosts,
+            allowPrivateOnRedirects
+          );
         } catch (err) {
           throw new ExternalFetchError(`Redirected to an address that isn't allowed: ${(err as Error).message}`, 502);
         }
+        allowLanForHop = allowPrivateOnRedirects;
         // Like a browser, follow a redirect with a plain GET
         method = 'GET';
         body = undefined;
@@ -511,6 +545,9 @@ export async function fetchExternal(rawUrl: string, options: ExternalFetchOption
     throw err;
   } finally {
     clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 

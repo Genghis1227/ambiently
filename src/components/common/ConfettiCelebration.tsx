@@ -294,9 +294,8 @@ export const ConfettiCelebration: React.FC<ConfettiCelebrationProps> = ({
   playSound = false,
   onComplete,
 }) => {
-  const settings = useDashboardStore((s) => s.settings);
-  const nightModeEnabled = useDashboardStore((s) => s.settings.nightModeEnabled);
-  const isNightMode = Boolean(nightModeEnabled) || isAmbientlyInNightMode(settings);
+  const nightModeEnabled = useDashboardStore((s) => Boolean(s.settings?.nightModeEnabled));
+  const isNightMode = nightModeEnabled || isAmbientlyInNightMode();
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const cleanupBurstRef = useRef<(() => void) | null>(null);

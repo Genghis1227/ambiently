@@ -13,6 +13,7 @@ export default defineConfig({
       // gets the same address checks and results as the deployed site
       name: 'cloudflare-dev-functions',
       configureServer(server) {
+        let devAddressGuardReady = false;
         server.middlewares.use(async (req, res, next) => {
           const match = (req.url || '').match(
             /^(?:\/functions)?\/api\/(ical|rss|gphotos|gdrive|reader|web-proxy|metadata|finance|sports|discovery|homelab)(?:\?|$)/
@@ -23,11 +24,27 @@ export default defineConfig({
             return next();
           }
           try {
+            if (!devAddressGuardReady) {
+              const guardMod = await server.ssrLoadModule('/server/addressGuard.ts');
+              if (typeof guardMod.installAddressGuard === 'function') {
+                guardMod.installAddressGuard();
+              }
+              devAddressGuardReady = true;
+            }
             const mod = await server.ssrLoadModule(`/functions/api/${match[1]}.ts`);
             const headers = new Headers();
             for (const [key, value] of Object.entries(req.headers)) {
+              const lower = key.toLowerCase();
+              if (
+                lower === 'cf-connecting-ip' ||
+                lower === 'x-forwarded-for' ||
+                lower === 'x-real-ip'
+              ) {
+                continue;
+              }
               if (typeof value === 'string') headers.set(key, value);
             }
+            headers.set('cf-connecting-ip', (req.socket?.remoteAddress || '').trim() || '127.0.0.1');
             let bodyBytes: Uint8Array | undefined;
             if (method === 'POST') {
               const chunks: Buffer[] = [];

@@ -47,6 +47,15 @@ export const QuotesWidget: React.FC<QuotesWidgetProps> = ({
   const [offset, setOffset] = useState(0);
   const [currentBlock, setCurrentBlock] = useState(timeBlock);
   const [isFading, setIsFading] = useState(false);
+  const fadeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (fadeTimerRef.current !== null) {
+        window.clearTimeout(fadeTimerRef.current);
+      }
+    };
+  }, []);
 
   // Sync currentBlock if intervalSec or wall-clock block changes
   useEffect(() => {
@@ -57,22 +66,26 @@ export const QuotesWidget: React.FC<QuotesWidgetProps> = ({
   useEffect(() => {
     if (intervalSec <= 0 || pool.length <= 1 || shouldPauseAnimations) return;
 
-    const timer = setInterval(() => {
+    const timer = window.setInterval(() => {
       if ((typeof document !== 'undefined' && document.visibilityState === 'hidden') || pausedRef.current) return;
       setIsFading(true);
-      setTimeout(() => {
+      if (fadeTimerRef.current !== null) window.clearTimeout(fadeTimerRef.current);
+      fadeTimerRef.current = window.setTimeout(() => {
+        fadeTimerRef.current = null;
         setCurrentBlock((prev) => prev + 1);
         setIsFading(false);
       }, 300);
     }, intervalSec * 1000);
 
-    return () => clearInterval(timer);
+    return () => window.clearInterval(timer);
   }, [intervalSec, pool.length, shouldPauseAnimations]);
 
   const cycleNext = () => {
     if (pool.length <= 1) return;
     setIsFading(true);
-    setTimeout(() => {
+    if (fadeTimerRef.current !== null) window.clearTimeout(fadeTimerRef.current);
+    fadeTimerRef.current = window.setTimeout(() => {
+      fadeTimerRef.current = null;
       setOffset((prev) => prev + 1);
       setIsFading(false);
     }, 200);

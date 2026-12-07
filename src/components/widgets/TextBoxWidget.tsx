@@ -187,6 +187,7 @@ export const TextBoxWidget: React.FC<TextBoxWidgetProps> = ({
   return (
     <div
       onDoubleClick={(e) => {
+        if (!onUpdateConfig) return;
         e.stopPropagation();
         setIsInlineEditing(true);
       }}

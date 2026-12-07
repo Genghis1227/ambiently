@@ -49,6 +49,7 @@ export const HouseholdAvatar: React.FC<HouseholdAvatarProps> = ({
         <img
           src={src}
           alt={profile.name}
+          referrerPolicy="no-referrer"
           className="w-full h-full object-cover"
           onError={() => setImgFailed(true)}
         />

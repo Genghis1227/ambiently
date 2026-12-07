@@ -247,6 +247,7 @@ const ProposalsTrayContent: React.FC<Omit<ProposalsTrayModalProps, 'isOpen'>> = 
                       <img
                         src={item.imageUrl}
                         alt={item.title}
+                        referrerPolicy="no-referrer"
                         className="w-12 h-12 rounded-lg object-cover bg-slate-900 border border-slate-800 shrink-0"
                       />
                     ) : (

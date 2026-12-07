@@ -193,7 +193,15 @@ where config::text ilike '%x-plex-token=%'
          case when jsonb_typeof(config->'services') = 'array' then config->'services' else '[]'::jsonb end
        ) elem
        where jsonb_typeof(elem) = 'object'
-         and elem ?| array['token', 'headers', 'accessToken', 'bearerToken', 'apiToken']
+         and elem ?| array['token', 'headers', 'accessToken', 'bearerToken', 'apiToken', 'username', 'password']
+     )
+     or exists (
+       select 1
+       from jsonb_array_elements(
+         case when jsonb_typeof(config->'cameras') = 'array' then config->'cameras' else '[]'::jsonb end
+       ) elem
+       where jsonb_typeof(elem) = 'object'
+         and elem ?| array['token', 'headers', 'accessToken', 'bearerToken', 'apiToken', 'username', 'password']
      )
    ))
 

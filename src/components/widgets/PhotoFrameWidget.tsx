@@ -260,6 +260,43 @@ interface PhotoFrameWidgetProps {
   onUpdateConfig?: (updates: Record<string, any>) => void;
 }
 
+const MAX_PRECACHED_ALBUM_SIGS = 64;
+const precachedAlbumSignatures = new Set<string>();
+let sharedFaceDetector: { detect: (img: HTMLImageElement) => Promise<any[]> } | null | undefined;
+
+function getSharedFaceDetector(): { detect: (img: HTMLImageElement) => Promise<any[]> } | null {
+  if (sharedFaceDetector !== undefined) return sharedFaceDetector;
+  if (typeof window !== 'undefined' && 'FaceDetector' in window) {
+    try {
+      sharedFaceDetector = new (window as any).FaceDetector({ fastMode: true, maxDetectedFaces: 5 });
+      return sharedFaceDetector!;
+    } catch {
+      sharedFaceDetector = null;
+      return null;
+    }
+  }
+  sharedFaceDetector = null;
+  return null;
+}
+
+function normalizePolaroidZIndices(
+  items: ActivePolaroidItem[],
+  frontIndex: number
+): ActivePolaroidItem[] {
+  const orderedOtherIndices = items
+    .map((item, idx) => ({ idx, z: item.zIndex }))
+    .filter((entry) => entry.idx !== frontIndex)
+    .sort((a, b) => a.z - b.z)
+    .map((entry) => entry.idx);
+  const rankByIdx = new Map<number, number>();
+  orderedOtherIndices.forEach((idx, rank) => rankByIdx.set(idx, rank + 1));
+  rankByIdx.set(frontIndex, items.length);
+  return items.map((item, idx) => ({
+    ...item,
+    zIndex: rankByIdx.get(idx) ?? idx + 1,
+  }));
+}
+
 const PhotoFrameWidgetInner: React.FC<PhotoFrameWidgetProps> = ({
   widgetId,
   initialStyle = 'ken_burns',
@@ -462,21 +499,18 @@ const PhotoFrameWidgetInner: React.FC<PhotoFrameWidgetProps> = ({
         const finalPool = pool.length > 0 ? pool : photos;
 
         const nextPhoto = finalPool[Math.floor(Math.random() * finalPool.length)];
-
-        topZIndexRef.current += 1;
-        const newZ = topZIndexRef.current;
         const newRotate = (slotDef?.rotate || 0) + Math.round((Math.random() * 6 - 3));
 
-        return prev.map((item, idx) => {
+        const updated = prev.map((item, idx) => {
           if (idx !== randomSlotIdx) return item;
           return {
             ...item,
             photo: nextPhoto,
             rotation: newRotate,
-            zIndex: newZ,
             key: `slot-${idx}-${nextPhoto.id}-${Date.now()}`,
           };
         });
+        return normalizePolaroidZIndices(updated, randomSlotIdx);
       });
     }, shuffleMs);
 
@@ -499,18 +533,16 @@ const PhotoFrameWidgetInner: React.FC<PhotoFrameWidgetProps> = ({
       const finalPool = pool.length > 0 ? pool : photos;
       const nextPhoto = finalPool[Math.floor(Math.random() * finalPool.length)];
 
-      topZIndexRef.current += 1;
-
-      return prev.map((item, idx) => {
+      const updated = prev.map((item, idx) => {
         if (idx !== slotIdx) return item;
         return {
           ...item,
           photo: nextPhoto,
           rotation: (slotDef?.rotate || 0) + Math.round((Math.random() * 6 - 3)),
-          zIndex: topZIndexRef.current,
           key: `slot-${idx}-${nextPhoto.id}-${Date.now()}`,
         };
       });
+      return normalizePolaroidZIndices(updated, slotIdx);
     });
   };
 
@@ -555,18 +587,16 @@ const PhotoFrameWidgetInner: React.FC<PhotoFrameWidgetProps> = ({
       const finalPool = pool.length > 0 ? pool : photos;
       const nextPhoto = finalPool[Math.floor(Math.random() * finalPool.length)];
 
-      topZIndexRef.current += 1;
-
-      return prev.map((item, idx) => {
+      const updated = prev.map((item, idx) => {
         if (idx !== slotIdx) return item;
         return {
           ...item,
           photo: nextPhoto,
           rotation: (slotDef?.rotate || 0) + Math.round((Math.random() * 6 - 3)),
-          zIndex: topZIndexRef.current,
           key: `slot-${idx}-${nextPhoto.id}-${Date.now()}`,
         };
       });
+      return normalizePolaroidZIndices(updated, slotIdx);
     });
   }, [photos, polaroidSlots, urlOverrides]);
 
@@ -766,10 +796,10 @@ const PhotoFrameWidgetInner: React.FC<PhotoFrameWidgetProps> = ({
       setPhotoFocals((prev) => appendBoundedFocalState(prev, photoId, pos));
     };
 
-    // 1. Try modern browser FaceDetector API if supported (Chromium / Edge / Android)
-    if (typeof window !== 'undefined' && 'FaceDetector' in window) {
+    // 1. Try modern browser FaceDetector API if supported (Chromium / Edge / Android) using shared instance
+    const detector = getSharedFaceDetector();
+    if (detector) {
       try {
-        const detector = new (window as any).FaceDetector({ fastMode: true, maxDetectedFaces: 5 });
         detector
           .detect(img)
           .then((faces: any[]) => {
@@ -908,11 +938,19 @@ const PhotoFrameWidgetInner: React.FC<PhotoFrameWidgetProps> = ({
     }
   }, [resolvedPhotos, stateKey, photoOrder]);
 
-  // Cache photos on mount for 0ms offline fallback
+  // Cache unshuffled album photos once per album signature for 0ms offline fallback without remount churn
   useEffect(() => {
     if (isPlexSource && !plexTokensReady) return;
-    cachePhotosLocally(photos);
-  }, [photos, isPlexSource, plexTokensReady]);
+    if (!resolvedPhotos.length) return;
+    const albumSig = getPhotosSignature(resolvedPhotos);
+    if (precachedAlbumSignatures.has(albumSig)) return;
+    if (precachedAlbumSignatures.size >= MAX_PRECACHED_ALBUM_SIGS) {
+      const oldest = precachedAlbumSignatures.values().next().value;
+      if (oldest !== undefined) precachedAlbumSignatures.delete(oldest);
+    }
+    precachedAlbumSignatures.add(albumSig);
+    cachePhotosLocally(resolvedPhotos);
+  }, [resolvedPhotos, isPlexSource, plexTokensReady]);
 
   const kenBurnsHistoryRef = useRef<number[]>([]);
 
@@ -1310,7 +1348,7 @@ const PhotoFrameWidgetInner: React.FC<PhotoFrameWidgetProps> = ({
       {/* 3. Scattered Polaroids Style (Multiple scattered photos with random updates) */}
       {style === 'polaroid' && (
         <div
-          className={`absolute inset-0 ${
+          className={`absolute inset-0 isolate z-0 ${
             transparentBg
               ? 'overflow-visible bg-transparent'
               : 'overflow-hidden bg-gradient-to-br from-[#121622] via-[#0b0e16] to-[#07090f]'

@@ -28,6 +28,8 @@ import {
 } from '../../utils/routinesEngine';
 import { useRoutinesStore } from '../../stores/useRoutinesStore';
 import { useProfileStore } from '../../stores/useProfileStore';
+import { useDashboardStore } from '../../store/dashboardStore';
+import { isCanvasPinLocked } from '../../utils/pinValidation';
 import { ProfileAvatar } from '../common/ProfileAvatar';
 import { useSharedClock } from '../../utils/sharedClock';
 import { useDisplayActivity } from '../../utils/displayActivity';
@@ -141,6 +143,7 @@ export const RoutinesWidget: React.FC<RoutinesWidgetProps> = ({
 
   const handleAddRoutine = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isCanvasPinLocked(useDashboardStore.getState().settings)) return;
     const trimmed = newLabel.trim();
     if (!trimmed) return;
     if (items.length >= MAX_ROUTINES_PER_WIDGET) return;
@@ -174,6 +177,7 @@ export const RoutinesWidget: React.FC<RoutinesWidgetProps> = ({
   };
 
   const handleDeleteRoutine = (itemId: string) => {
+    if (isCanvasPinLocked(useDashboardStore.getState().settings)) return;
     void removeRoutineItem(itemId);
   };
 

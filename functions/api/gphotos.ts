@@ -10,6 +10,7 @@ const SHARE_HOSTS = ['photos.app.goo.gl', 'photos.google.com', 'goo.gl'];
 const GOOGLE_HOSTS = [...SHARE_HOSTS, 'accounts.google.com', 'consent.google.com'];
 const MAX_PHOTOS = 10000;
 const MAX_PAGE_BYTES = 10 * 1024 * 1024;
+const MAX_GPHOTOS_TOTAL_MS = 20_000;
 
 interface PagesContext {
   request: Request;
@@ -49,11 +50,14 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     });
   }
 
+  const deadlineMs = Date.now() + MAX_GPHOTOS_TOTAL_MS;
+
   try {
     // Every redirect has to stay on Google's hosts
     const fetchRes = await fetchExternal(parsedShareUrl.toString(), {
       maxBytes: MAX_PAGE_BYTES,
       allowedHosts: GOOGLE_HOSTS,
+      signal: context.request.signal,
       headers: {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -113,6 +117,9 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     let page = 1;
 
     while (token && albumId && page < maxPages && collectedUrls.size < maxPhotos) {
+      if (context.request.signal?.aborted) break;
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 1000) break;
       page++;
       try {
         const reqPayload = [albumId, token, null, authKey];
@@ -122,7 +129,9 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
 
         const rpcRes = await fetchExternal('https://photos.google.com/_/PhotosUi/data/batchexecute', {
           maxBytes: MAX_PAGE_BYTES,
+          timeoutMs: Math.min(10_000, remainingMs),
           allowedHosts: GOOGLE_HOSTS,
+          signal: context.request.signal,
           method: 'POST',
           headers: {
             'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',

@@ -33,21 +33,24 @@ import {
   stripHomelabCredentialsFromConfig,
   stripWifiCredentialsFromConfig,
 } from '../utils/mediaOptimization';
+import { sanitizeCalendarEventsSnapshot } from '../utils/calendarEventsEngine';
+import {
+  sanitizeChoreEngineSnapshot,
+  sanitizeHouseholdProfilesSnapshot,
+  sanitizeKanbanEngineSnapshot,
+  sanitizeMealPlannerSnapshot,
+  sanitizeRoutinesSnapshot,
+} from '../utils/snapshotSanitize';
 import { getWifiVaultKey } from '../utils/wifiQr';
 import {
   cleanupOrphanedSharedHomelabCredentials,
   getHomelabVaultKey,
 } from '../utils/homelabVault';
 import type { DashboardTab, DashboardWidget, StickyNoteItem, AppSettings } from '../types/dashboard';
-import type { ChoreEngineSnapshot } from '../types/chores';
 import type { HouseholdProfile } from '../types/profiles';
-import type { MealPlannerSnapshot } from '../types/meals';
 import type { KanbanBoard, KanbanCard, KanbanChecklistItem, KanbanColumnId, KanbanEngineSnapshot } from '../types/kanban';
-import { ROUTINES_CLOUD_ROW_ID, type RoutinesSnapshot } from '../types/phase2Widgets';
-import {
-  CALENDAR_EVENTS_CLOUD_ROW_ID,
-  type CalendarEventsSnapshot,
-} from '../types/calendarEvents';
+import { ROUTINES_CLOUD_ROW_ID } from '../types/phase2Widgets';
+import { CALENDAR_EVENTS_CLOUD_ROW_ID } from '../types/calendarEvents';
 import { useChoreStore } from '../store/choreStore';
 import { useProfileStore } from '../stores/useProfileStore';
 import { useMealStore } from '../stores/useMealStore';
@@ -1853,69 +1856,81 @@ async function pullFromCloudOnce(options?: { force?: boolean; overwriteLocal?: b
         !householdProfilesRow.deleted_at &&
         Array.isArray(householdProfilesRow.config?.profiles)
       ) {
+        const safeProfiles = sanitizeHouseholdProfilesSnapshot(householdProfilesRow.config.profiles);
         if (replaceLocalHousehold) {
           await db.profiles.clear();
-          await db.profiles.bulkPut(householdProfilesRow.config.profiles as HouseholdProfile[]);
+          if (safeProfiles.length > 0) {
+            await db.profiles.bulkPut(safeProfiles);
+          }
           await useProfileStore.getState().initProfileStore();
-        } else {
-          await useProfileStore
-            .getState()
-            .applyRemoteProfiles(householdProfilesRow.config.profiles as HouseholdProfile[]);
+        } else if (safeProfiles.length > 0) {
+          await useProfileStore.getState().applyRemoteProfiles(safeProfiles);
         }
       }
 
       // Extract the household Chore Engine system row if present
       const choreEngineRow = widgetsRes.data.find((w: any) => w.id === CHORE_ENGINE_CLOUD_ROW_ID);
-      if (choreEngineRow && !choreEngineRow.deleted_at && choreEngineRow.config?.id === 'household_chores') {
+      const safeChores =
+        choreEngineRow && !choreEngineRow.deleted_at
+          ? sanitizeChoreEngineSnapshot(choreEngineRow.config)
+          : null;
+      if (safeChores) {
         if (replaceLocalHousehold) {
-          await db.chores.put(choreEngineRow.config as ChoreEngineSnapshot);
+          await db.chores.put(safeChores);
           await useChoreStore.getState().initChoreStore();
         } else {
-          await useChoreStore.getState().applyRemoteSnapshot(choreEngineRow.config as ChoreEngineSnapshot);
+          await useChoreStore.getState().applyRemoteSnapshot(safeChores);
         }
       }
 
       // Extract the Meal Planner & Smart Shopping List system row if present
       const mealPlannerRow = widgetsRes.data.find((w: any) => w.id === MEAL_PLANNER_CLOUD_ROW_ID);
-      if (mealPlannerRow && !mealPlannerRow.deleted_at && mealPlannerRow.config?.id === 'household_meals') {
+      const safeMeals =
+        mealPlannerRow && !mealPlannerRow.deleted_at
+          ? sanitizeMealPlannerSnapshot(mealPlannerRow.config)
+          : null;
+      if (safeMeals) {
         if (replaceLocalHousehold) {
-          await db.meals.put(mealPlannerRow.config as MealPlannerSnapshot);
+          await db.meals.put(safeMeals);
           await useMealStore.getState().initMealStore();
         } else {
-          await useMealStore
-            .getState()
-            .applyRemoteMealSnapshot(mealPlannerRow.config as MealPlannerSnapshot);
+          await useMealStore.getState().applyRemoteMealSnapshot(safeMeals);
         }
       }
 
       // Extract the Multi-Board Kanban Engine system row if present
       const kanbanEngineRow = widgetsRes.data.find((w: any) => w.id === KANBAN_ENGINE_CLOUD_ROW_ID);
-      if (kanbanEngineRow && !kanbanEngineRow.deleted_at && kanbanEngineRow.config?.id === 'household_kanban') {
-        const snap = kanbanEngineRow.config as KanbanEngineSnapshot;
+      const safeKanban =
+        kanbanEngineRow && !kanbanEngineRow.deleted_at
+          ? sanitizeKanbanEngineSnapshot(kanbanEngineRow.config)
+          : null;
+      if (safeKanban) {
         if (replaceLocalHousehold) {
           kanbanSystemRowRestored = true;
           await db.transaction('rw', [db.kanbanBoards, db.kanbanCards, db.kanban], async () => {
             await Promise.all([db.kanbanBoards.clear(), db.kanbanCards.clear()]);
-            if (snap.boards?.length > 0) await db.kanbanBoards.bulkPut(snap.boards);
-            if (snap.cards?.length > 0) await db.kanbanCards.bulkPut(snap.cards);
-            await db.kanban.put(snap);
+            if (safeKanban.boards.length > 0) await db.kanbanBoards.bulkPut(safeKanban.boards);
+            if (safeKanban.cards.length > 0) await db.kanbanCards.bulkPut(safeKanban.cards);
+            await db.kanban.put(safeKanban);
           });
           await useKanbanStore.getState().initKanbanStore();
         } else {
-          await useKanbanStore.getState().applyRemoteKanbanSnapshot(snap);
+          await useKanbanStore.getState().applyRemoteKanbanSnapshot(safeKanban);
         }
       }
 
       // Extract the Home Check-Ins & Rhythms system row if present
       const routinesRow = widgetsRes.data.find((w: any) => w.id === ROUTINES_CLOUD_ROW_ID);
-      if (routinesRow && !routinesRow.deleted_at && routinesRow.config?.id === 'household_routines') {
+      const safeRoutines =
+        routinesRow && !routinesRow.deleted_at
+          ? sanitizeRoutinesSnapshot(routinesRow.config)
+          : null;
+      if (safeRoutines) {
         if (replaceLocalHousehold) {
-          await db.routines.put(routinesRow.config as RoutinesSnapshot);
+          await db.routines.put(safeRoutines);
           await useRoutinesStore.getState().initRoutinesStore();
         } else {
-          await useRoutinesStore
-            .getState()
-            .applyRemoteRoutinesSnapshot(routinesRow.config as RoutinesSnapshot);
+          await useRoutinesStore.getState().applyRemoteRoutinesSnapshot(safeRoutines);
         }
       }
 
@@ -1928,13 +1943,14 @@ async function pullFromCloudOnce(options?: { force?: boolean; overwriteLocal?: b
         !calendarEventsRow.deleted_at &&
         calendarEventsRow.config?.id === 'household_calendar_events'
       ) {
+        const safeCalEvents = sanitizeCalendarEventsSnapshot(calendarEventsRow.config);
         if (replaceLocalHousehold) {
-          await db.calendarEvents.put(calendarEventsRow.config as CalendarEventsSnapshot);
+          await db.calendarEvents.put(safeCalEvents);
           await useCalendarEventsStore.getState().initCalendarEventsStore();
         } else {
           await useCalendarEventsStore
             .getState()
-            .applyRemoteCalendarEventsSnapshot(calendarEventsRow.config as CalendarEventsSnapshot);
+            .applyRemoteCalendarEventsSnapshot(safeCalEvents);
         }
       }
 

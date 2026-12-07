@@ -25,6 +25,7 @@ import { MAX_TIMERS_PER_WIDGET } from '../../types/phase1Widgets';
 import { useMealStore } from '../../stores/useMealStore';
 import { useProfileStore } from '../../stores/useProfileStore';
 import { useDashboardStore } from '../../store/dashboardStore';
+import { isCanvasPinLocked } from '../../utils/pinValidation';
 import {
   parseIngredient,
   formatQuantity,
@@ -279,6 +280,7 @@ const CookingModeContent: React.FC<CookingModeContentProps> = ({
   }, [allTabTimers, nowMs]);
 
   const handleStartStepTimer = async (stepIndex: number, durationSec: number) => {
+    if (isCanvasPinLocked(useDashboardStore.getState().settings)) return;
     const now = Date.now();
     const shortTitle = recipe.title.trim().slice(0, 18).trim() || 'Recipe';
     const label = `${shortTitle} • Step ${stepIndex + 1}`;
@@ -359,6 +361,7 @@ const CookingModeContent: React.FC<CookingModeContentProps> = ({
     timerId: string,
     effectiveStatus: string
   ) => {
+    if (isCanvasPinLocked(useDashboardStore.getState().settings)) return;
     const now = Date.now();
     const resolved = resolveWidgetTimers(rawTimers);
     const nextTimers = resolved.map((item) => {
@@ -616,6 +619,7 @@ const CookingModeContent: React.FC<CookingModeContentProps> = ({
             <img
               src={recipe.imageUrl}
               alt={recipe.title}
+              referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
               className={`w-14 h-14 md:w-16 md:h-16 rounded-2xl object-cover shrink-0 border ${
                 isLight ? 'border-stone-300/80' : 'border-slate-700/70'

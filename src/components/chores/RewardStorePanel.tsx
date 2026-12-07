@@ -271,6 +271,7 @@ export const RewardStorePanel: React.FC<RewardStorePanelProps> = ({
                       <img
                         src={reward.imageUrl}
                         alt={reward.title}
+                        referrerPolicy="no-referrer"
                         className="w-14 h-14 rounded-xl object-cover bg-slate-950 border border-slate-800 shrink-0"
                       />
                     ) : (

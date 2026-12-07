@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Tv, Volume2, VolumeX, RefreshCw, Edit2, Check } from 'lucide-react';
 import { isSafeExternalEmbedUrl } from '../../utils/urlSecurity';
 import { useDashboardStore } from '../../store/dashboardStore';
+import { useDisplayActivity } from '../../utils/displayActivity';
 import {
   detectDisplayModeFullscreen,
   resolveExternalBrowserLinkAccess,
@@ -77,7 +78,16 @@ export const MediaEmbedWidget: React.FC<MediaEmbedWidgetProps> = ({
   isCanvasLocked = false,
   onUpdateConfig,
 }) => {
-  const settings = useDashboardStore((s) => s.settings);
+  const externalBrowserLinksPolicy = useDashboardStore(
+    (s) => s.settings.externalBrowserLinksPolicy
+  );
+  const isKioskPinLocked = useDashboardStore((s) =>
+    Boolean(hasActiveParentPin(s.settings) && s.settings.lockFullscreenKiosk)
+  );
+  const { shouldPauseAnimations } = useDisplayActivity();
+  const [isDocFullscreen, setIsDocFullscreen] = useState<boolean>(
+    () => typeof document !== 'undefined' && Boolean(document.fullscreenElement)
+  );
   const [preset, setPreset] = useState<EmbedPresetId>(initialPreset);
   const [muted, setMuted] = useState<boolean>(initialMuted);
   const [iframeInitMuted, setIframeInitMuted] = useState<boolean>(initialMuted);
@@ -86,6 +96,16 @@ export const MediaEmbedWidget: React.FC<MediaEmbedWidgetProps> = ({
   const [isEditingCustom, setIsEditingCustom] = useState<boolean>(initialPreset === 'custom' && !customUrl.trim());
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const skipNextInitialMuteSyncRef = useRef(false);
+  const lastSavedVideoTimeRef = useRef<{ key: string; time: number }>({ key: '', time: 0 });
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handleFsChange = () => {
+      setIsDocFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', handleFsChange);
+    return () => document.removeEventListener('fullscreenchange', handleFsChange);
+  }, []);
 
   useEffect(() => {
     setPreset(initialPreset);
@@ -179,10 +199,16 @@ export const MediaEmbedWidget: React.FC<MediaEmbedWidgetProps> = ({
         const parsed = JSON.parse(e.data);
         if (parsed.event === 'infoDelivery' && parsed.info?.currentTime) {
           const t = Math.floor(parsed.info.currentTime);
-          // Only track resume position for recorded/non-live videos
+          // Only track resume position for recorded/non-live videos (throttled to >=10s deltas)
           if (t > 5 && preset !== 'lofi' && preset !== 'nasa') {
             const storageKey = preset === 'custom' ? `ambiently_pos_${customUrl}` : `ambiently_pos_${preset}`;
-            sessionStorage.setItem(storageKey, String(t));
+            if (
+              lastSavedVideoTimeRef.current.key !== storageKey ||
+              Math.abs(t - lastSavedVideoTimeRef.current.time) >= 10
+            ) {
+              lastSavedVideoTimeRef.current = { key: storageKey, time: t };
+              sessionStorage.setItem(storageKey, String(t));
+            }
           }
         }
       } catch {
@@ -228,13 +254,11 @@ export const MediaEmbedWidget: React.FC<MediaEmbedWidgetProps> = ({
   };
 
   const iframeSrc = getActiveIframeUrl();
-  const isDocFullscreen =
-    typeof document !== 'undefined' && Boolean(document.fullscreenElement);
   const linkAccess = resolveExternalBrowserLinkAccess({
-    policy: settings.externalBrowserLinksPolicy,
+    policy: externalBrowserLinksPolicy,
     isDocumentFullscreen: isDocFullscreen,
     isDisplayModeFullscreen: detectDisplayModeFullscreen(),
-    isKioskPinLocked: Boolean(hasActiveParentPin(settings) && settings.lockFullscreenKiosk),
+    isKioskPinLocked,
   });
   const activeSandbox = linkAccess.canOpenInBrowser
     ? EMBED_SANDBOX_WITH_POPUPS
@@ -353,10 +377,15 @@ export const MediaEmbedWidget: React.FC<MediaEmbedWidgetProps> = ({
               </div>
             </form>
           </div>
+        ) : shouldPauseAnimations ? (
+          <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center text-gray-500 text-xs bg-black/60">
+            <Tv className="w-5 h-5 text-gray-600 mb-1.5" />
+            <span>Stream paused while display is inactive</span>
+          </div>
         ) : iframeSrc ? (
           <iframe
             ref={iframeRef}
-            key={`${preset}-${reloadKey}-${customUrl}`}
+            key={`${preset}-${reloadKey}-${customUrl}-${activeSandbox}`}
             src={iframeSrc}
             title="Ambient Stream Embed"
             className="w-full h-full border-0"

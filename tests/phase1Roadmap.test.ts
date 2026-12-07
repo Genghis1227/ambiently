@@ -532,6 +532,20 @@ describe('Kiosk-Safe External Browser Links Policy', () => {
         isKioskPinLocked: true,
       }),
       {
+        canOpenInBrowser: false,
+        shouldExitFullscreenBeforeOpen: false,
+        kioskReason: 'pin_locked',
+      }
+    );
+
+    assert.deepEqual(
+      resolveExternalBrowserLinkAccess({
+        policy: 'always',
+        isDocumentFullscreen: true,
+        isDisplayModeFullscreen: false,
+        isKioskPinLocked: false,
+      }),
+      {
         canOpenInBrowser: true,
         shouldExitFullscreenBeforeOpen: true,
         kioskReason: null,

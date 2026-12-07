@@ -102,10 +102,16 @@ export function getCachedFinanceQuotes(
   return out;
 }
 
+const inFlightFinanceRequests = new Map<
+  string,
+  Promise<{ quotes: FinanceQuote[]; isStaleCache: boolean }>
+>();
+
 export async function fetchFinanceQuotes(
   symbols: string[],
   range: FinanceRange,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  maxAgeMs = 0
 ): Promise<{ quotes: FinanceQuote[]; isStaleCache: boolean }> {
   const normalized = Array.from(
     new Set(symbols.map(normalizeTickerSymbol).filter(Boolean))
@@ -115,33 +121,61 @@ export async function fetchFinanceQuotes(
     return { quotes: [], isStaleCache: false };
   }
 
-  const endpoint = `/api/finance?symbols=${encodeURIComponent(normalized.join(','))}&range=${encodeURIComponent(range)}`;
-  try {
-    const res = await fetch(endpoint, { signal });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    const data = (await res.json()) as { quotes?: FinanceQuote[] };
-    const quotes = Array.isArray(data?.quotes) ? data.quotes : [];
-    for (const q of quotes) {
-      if (q?.symbol) {
-        setCachedQuote(normalizeTickerSymbol(q.symbol), range, q);
+  hydrateCacheFromStorage();
+  if (maxAgeMs > 0) {
+    const nowMs = Date.now();
+    const freshQuotes: FinanceQuote[] = [];
+    for (const sym of normalized) {
+      const hit = memoryQuoteCache.get(`${sym}:${range}`);
+      if (hit?.quote && nowMs - hit.savedAtMs < maxAgeMs) {
+        freshQuotes.push(hit.quote);
       }
     }
-    if (quotes.length > 0) {
-      persistCacheToStorage();
+    if (freshQuotes.length === normalized.length) {
+      return { quotes: freshQuotes, isStaleCache: false };
     }
-    return { quotes, isStaleCache: false };
-  } catch (err: any) {
-    if (err?.name === 'AbortError') {
-      throw err;
-    }
-    const cached = getCachedFinanceQuotes(normalized, range);
-    if (cached.length > 0) {
-      return { quotes: cached, isStaleCache: true };
-    }
-    throw err;
   }
+
+  const dedupeKey = `${normalized.join(',')}|${range}`;
+  const existingInFlight = inFlightFinanceRequests.get(dedupeKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const endpoint = `/api/finance?symbols=${encodeURIComponent(normalized.join(','))}&range=${encodeURIComponent(range)}`;
+  const reqPromise = (async (): Promise<{ quotes: FinanceQuote[]; isStaleCache: boolean }> => {
+    try {
+      const res = await fetch(endpoint, { signal });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as { quotes?: FinanceQuote[] };
+      const quotes = Array.isArray(data?.quotes) ? data.quotes : [];
+      for (const q of quotes) {
+        if (q?.symbol) {
+          setCachedQuote(normalizeTickerSymbol(q.symbol), range, q);
+        }
+      }
+      if (quotes.length > 0) {
+        persistCacheToStorage();
+      }
+      return { quotes, isStaleCache: false };
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        throw err;
+      }
+      const cached = getCachedFinanceQuotes(normalized, range);
+      if (cached.length > 0) {
+        return { quotes: cached, isStaleCache: true };
+      }
+      throw err;
+    } finally {
+      inFlightFinanceRequests.delete(dedupeKey);
+    }
+  })();
+
+  inFlightFinanceRequests.set(dedupeKey, reqPromise);
+  return reqPromise;
 }
 
 export async function searchFinanceSymbols(
