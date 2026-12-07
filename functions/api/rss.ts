@@ -223,7 +223,7 @@ interface OrderedAtomXhtmlOverrides {
 
 function extractAtomXhtmlOverrides(xmlText: string): OrderedAtomXhtmlOverrides {
   const overrides: OrderedAtomXhtmlOverrides = { entries: new Map() };
-  if (!/type\s*=\s*["']xhtml["']/i.test(xmlText)) return overrides;
+  if (xmlText.length > 1_048_576 || !/type\s*=\s*["']xhtml["']/i.test(xmlText)) return overrides;
 
   const orderedParser = new XMLParser({
     preserveOrder: true,
@@ -299,11 +299,11 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
   }
 
   try {
-    // Checks the address and every redirect, waits at most 10 seconds and reads at most 5 MB
+    // Checks the address and every redirect, waits at most 10 seconds and reads at most 2 MB
     const fetchRes = await fetchExternal(normalizedUrl, {
       // A home-network calendar or feed server is allowed only when the self-hosted server opts in
       allowPrivateNetwork: true,
-      maxBytes: 5 * 1024 * 1024,
+      maxBytes: 2 * 1024 * 1024,
       headers: {
         'User-Agent': 'Ambiently-Display/1.0 (+https://dashboard.trinhism.com)',
         Accept: 'application/rss+xml, application/xml, text/xml, */*',

@@ -1,5 +1,6 @@
 import { parseHTML } from 'linkedom';
 import {
+  checkPublicHttpsUrl,
   externalFetchErrorResponse,
   fetchExternal,
   refuseOtherSites,
@@ -78,11 +79,9 @@ function resolveHttpUrl(rawUrl: string | undefined, baseUrl: string): string | u
   if (!trimmed) return undefined;
   try {
     const resolved = new URL(trimmed, baseUrl);
-    if (resolved.protocol === 'https:' || resolved.protocol === 'http:') {
-      return resolved.toString();
-    }
+    return checkPublicHttpsUrl(resolved.toString(), undefined, false).toString();
   } catch {
-    // Ignore malformed URL
+    // Ignore malformed, non-HTTPS, or private/internal image URLs
   }
   return undefined;
 }

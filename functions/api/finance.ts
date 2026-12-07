@@ -46,6 +46,7 @@ const FINANCE_HEADERS = {
 
 const MAX_FINANCE_SYMBOLS = 15;
 const QUOTE_CACHE_TTL_MS = 60_000;
+const NEGATIVE_QUOTE_CACHE_TTL_MS = 5 * 60_000; // 5 minutes for invalid/404 symbols
 const MAX_CACHE_ENTRIES = 200;
 
 const ALLOWED_SEARCH_QUOTE_TYPES = new Set([
@@ -70,6 +71,12 @@ interface CachedQuoteEntry {
 }
 
 const quoteMemoryCache = new Map<string, CachedQuoteEntry>();
+const negativeQuoteMemoryCache = new Map<string, number>();
+
+export function resetFinanceCacheForTests(): void {
+  quoteMemoryCache.clear();
+  negativeQuoteMemoryCache.clear();
+}
 
 export function normalizeFinanceSymbol(raw: string): string | null {
   if (typeof raw !== 'string') return null;
@@ -228,7 +235,19 @@ function setCachedQuote(cacheKey: string, quote: FinanceQuote, nowMs: number): v
   quoteMemoryCache.set(cacheKey, { quote, expiresAt: nowMs + QUOTE_CACHE_TTL_MS });
 }
 
-async function fetchYahooJsonWithFallback(urls: string[]): Promise<any | null> {
+function setNegativeCachedSymbol(symbol: string, nowMs: number): void {
+  if (negativeQuoteMemoryCache.has(symbol)) {
+    negativeQuoteMemoryCache.delete(symbol);
+  } else if (negativeQuoteMemoryCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = negativeQuoteMemoryCache.keys().next().value;
+    if (oldestKey) negativeQuoteMemoryCache.delete(oldestKey);
+  }
+  negativeQuoteMemoryCache.set(symbol, nowMs + NEGATIVE_QUOTE_CACHE_TTL_MS);
+}
+
+async function fetchYahooJsonWithFallback(
+  urls: string[]
+): Promise<{ payload: any | null; notFound: boolean }> {
   let lastError: unknown = null;
   for (const targetUrl of urls) {
     try {
@@ -238,14 +257,17 @@ async function fetchYahooJsonWithFallback(urls: string[]): Promise<any | null> {
         allowedHosts: ALLOWED_FINANCE_HOSTS,
         headers: FINANCE_HEADERS,
       });
+      if (res.status === 404) {
+        return { payload: null, notFound: true };
+      }
       if (!res.ok) continue;
-      return JSON.parse(res.text);
+      return { payload: JSON.parse(res.text), notFound: false };
     } catch (err) {
       lastError = err;
     }
   }
   if (lastError) throw lastError;
-  return null;
+  return { payload: null, notFound: false };
 }
 
 export async function onRequestGet(context: PagesContext): Promise<Response> {
@@ -267,7 +289,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       }
 
       const encoded = encodeURIComponent(q);
-      const payload = await fetchYahooJsonWithFallback([
+      const { payload } = await fetchYahooJsonWithFallback([
         `https://query2.finance.yahoo.com/v1/finance/search?q=${encoded}&quotesCount=10&newsCount=0`,
         `https://query1.finance.yahoo.com/v1/finance/search?q=${encoded}&quotesCount=10&newsCount=0`,
       ]);
@@ -315,9 +337,13 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
         const cached = quoteMemoryCache.get(key);
         if (cached && cached.expiresAt > nowMs) {
           quotesBySymbol.set(sym, cached.quote);
-        } else {
-          symbolsToFetch.push(sym);
+          continue;
         }
+        const negExp = negativeQuoteMemoryCache.get(sym);
+        if (negExp && negExp > nowMs) {
+          continue;
+        }
+        symbolsToFetch.push(sym);
       }
 
       if (symbolsToFetch.length > 0) {
@@ -325,22 +351,24 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
           symbolsToFetch.map(async (sym) => {
             const encodedSym = encodeURIComponent(sym);
             const suffix = `?range=${range}&interval=${interval}&includePrePost=false`;
-            const payload = await fetchYahooJsonWithFallback([
+            const { payload, notFound } = await fetchYahooJsonWithFallback([
               `https://query1.finance.yahoo.com/v8/finance/chart/${encodedSym}${suffix}`,
               `https://query2.finance.yahoo.com/v8/finance/chart/${encodedSym}${suffix}`,
             ]);
             const parsed = payload ? parseYahooChartResponse(payload, sym, range) : null;
-            return { sym, parsed };
+            return { sym, parsed, notFound, hasPayload: Boolean(payload) };
           })
         );
 
         let firstFetchErr: unknown = null;
         for (const entry of fetchedResults) {
           if (entry.status === 'fulfilled') {
-            const { sym, parsed } = entry.value;
+            const { sym, parsed, notFound, hasPayload } = entry.value;
             if (parsed) {
               quotesBySymbol.set(sym, parsed);
               setCachedQuote(`${sym}:${range}`, parsed, nowMs);
+            } else if (notFound || hasPayload) {
+              setNegativeCachedSymbol(sym, nowMs);
             }
           } else if (!firstFetchErr) {
             firstFetchErr = entry.reason;

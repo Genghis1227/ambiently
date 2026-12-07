@@ -175,6 +175,15 @@ function normalizeSafeRasterDataUrl(contentType: string | undefined, bytes: Uint
   return `data:${normalizedMime};base64,${encodeBytesToBase64(bytes)}`;
 }
 
+function safeProbeErrorMessage(err: unknown, fallback = 'Upstream unreachable'): string {
+  if (err instanceof ExternalFetchError) {
+    if (err.status === 504) return 'Request timed out';
+    if (err.status === 400) return err.message;
+    if (err.status === 502) return 'Upstream unreachable';
+  }
+  return fallback;
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -292,7 +301,7 @@ async function handleHaServiceCall(
         blockedByLanGate,
         error: blockedByLanGate
           ? lanGateMessage()
-          : (err as Error)?.message || 'Home Assistant action failed',
+          : safeProbeErrorMessage(err, 'Upstream unreachable'),
       },
       blockedByLanGate ? 400 : 502
     );
@@ -448,7 +457,7 @@ async function handleHaMediaPlayer(
       ...(blockedByLanGate ? lanBlockedByHostField() : {}),
       error: blockedByLanGate
         ? lanGateMessage()
-        : (err as Error)?.message || 'Home Assistant unreachable',
+        : safeProbeErrorMessage(err, 'Upstream unreachable'),
     });
   }
 }
@@ -502,9 +511,11 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   }
 
   const checkBody = parsedBody as HomelabApiCheckRequest;
+  const maxServices = lanAllowed ? MAX_HOMELAB_SERVICES : Math.min(6, MAX_HOMELAB_SERVICES);
+  const serviceProbeMaxRedirects = lanAllowed ? 3 : 1;
   const services = resolveHomelabServices(checkBody.services)
     .filter((s) => s.enabled && s.url.trim().length > 0)
-    .slice(0, MAX_HOMELAB_SERVICES);
+    .slice(0, maxServices);
 
   const haBaseUrl = normalizeHomelabBaseUrl(checkBody.homeAssistant?.baseUrl);
   const haToken =
@@ -529,7 +540,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
             maxBytes: PROBE_MAX_BYTES,
             timeoutMs: PROBE_TIMEOUT_MS,
             allowPrivateNetwork: true,
-            maxRedirects: 3,
+            maxRedirects: serviceProbeMaxRedirects,
             headers: {
               Accept: 'application/json, text/html;q=0.8, */*;q=0.5',
               'User-Agent': 'AmbientlyHomeLabMonitor/1.0',
@@ -563,7 +574,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
             blockedByLanGate,
             detail: blockedByLanGate
               ? lanGateMessage()
-              : (err as Error)?.message || 'Connection failed',
+              : safeProbeErrorMessage(err, 'Upstream unreachable'),
           };
         }
       })
@@ -656,7 +667,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
             blockedByLanGate,
             error: blockedByLanGate
               ? lanGateMessage()
-              : (err as Error)?.message || 'Home Assistant unreachable',
+              : safeProbeErrorMessage(err, 'Upstream unreachable'),
           };
         }
       })
@@ -749,7 +760,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
             id: cam.id,
             name: cam.name,
             state: 'ERROR',
-            error: (err as Error)?.message || 'Camera snapshot failed',
+            error: safeProbeErrorMessage(err, 'Upstream unreachable'),
           };
         }
       })
