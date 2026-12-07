@@ -654,15 +654,15 @@ export async function fetchGooglePhotosAlbum(
   if (!trimmed) return { title: '', count: 0, totalAlbumCount: 0, photos: [], error: 'Empty URL' };
 
   try {
-    let res = await fetch(
-      `/api/gphotos?url=${encodeURIComponent(trimmed)}&maxPhotos=${maxPhotos}`,
-      { signal }
-    );
+    const postInit: RequestInit = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: trimmed, maxPhotos }),
+      signal,
+    };
+    let res = await fetch('/api/gphotos', postInit);
     if (res.status === 404) {
-      res = await fetch(
-        `/functions/api/gphotos?url=${encodeURIComponent(trimmed)}&maxPhotos=${maxPhotos}`,
-        { signal }
-      );
+      res = await fetch('/functions/api/gphotos', postInit);
     }
 
     const contentType = res.headers.get('content-type') || '';
@@ -729,9 +729,15 @@ export async function fetchGoogleDriveFolder(
   if (!trimmed) return { title: '', count: 0, totalAlbumCount: 0, photos: [], error: 'Empty URL' };
 
   try {
-    let res = await fetch(`/api/gdrive?url=${encodeURIComponent(trimmed)}`, { signal });
+    const postInit: RequestInit = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: trimmed }),
+      signal,
+    };
+    let res = await fetch('/api/gdrive', postInit);
     if (res.status === 404) {
-      res = await fetch(`/functions/api/gdrive?url=${encodeURIComponent(trimmed)}`, { signal });
+      res = await fetch('/functions/api/gdrive', postInit);
     }
 
     const contentType = res.headers.get('content-type') || '';

@@ -479,10 +479,17 @@ async function requestCalendar(url: string, bypassServerCache: boolean = false):
 
   const promise = (async (): Promise<CalendarRequestResult> => {
     try {
-      const qs = `url=${encodeURIComponent(canonical)}${bypassServerCache ? '&refresh=1' : ''}`;
-      let res = await fetch(`/api/ical?${qs}`);
+      const postInit: RequestInit = {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: canonical,
+          ...(bypassServerCache ? { refresh: true } : {}),
+        }),
+      };
+      let res = await fetch('/api/ical', postInit);
       if (res.status === 404) {
-        res = await fetch(`/functions/api/ical?${qs}`);
+        res = await fetch('/functions/api/ical', postInit);
       }
       const ct = res.headers.get('content-type') || '';
       if (!ct.includes('application/json')) {

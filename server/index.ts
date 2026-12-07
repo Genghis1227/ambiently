@@ -8,10 +8,19 @@ import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
-import { onRequestGet as handleIcal } from '../functions/api/ical';
+import {
+  onRequestGet as handleIcal,
+  onRequestPost as handleIcalPost,
+} from '../functions/api/ical';
 import { onRequestGet as handleRss } from '../functions/api/rss';
-import { onRequestGet as handleGphotos } from '../functions/api/gphotos';
-import { onRequestGet as handleGdrive } from '../functions/api/gdrive';
+import {
+  onRequestGet as handleGphotos,
+  onRequestPost as handleGphotosPost,
+} from '../functions/api/gphotos';
+import {
+  onRequestGet as handleGdrive,
+  onRequestPost as handleGdrivePost,
+} from '../functions/api/gdrive';
 import { onRequestGet as handleReader } from '../functions/api/reader';
 import { onRequestGet as handleWebProxy } from '../functions/api/web-proxy';
 import { onRequestGet as handleMetadata } from '../functions/api/metadata';
@@ -42,6 +51,9 @@ const API_ROUTES: Record<string, ApiHandler> = {
 };
 
 const API_POST_ROUTES: Record<string, ApiHandler> = {
+  ical: handleIcalPost,
+  gphotos: handleGphotosPost,
+  gdrive: handleGdrivePost,
   homelab: handleHomelabPost,
 };
 
@@ -294,14 +306,22 @@ function appendVaryHeader(res: ServerResponse, token: string): void {
   res.setHeader('Vary', tokens.join(', '));
 }
 
-function buildRuntimeConfigScript(): string {
+export function buildRuntimeConfigScript(): string {
   const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
   const supabaseAnonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  const turnstileSiteKey = (
+    process.env.TURNSTILE_SITE_KEY ||
+    process.env.VITE_TURNSTILE_SITE_KEY ||
+    ''
+  ).trim();
 
   const cfg: Record<string, string> = {};
   if (supabaseUrl && supabaseAnonKey) {
     cfg.supabaseUrl = supabaseUrl;
     cfg.supabaseAnonKey = supabaseAnonKey;
+  }
+  if (turnstileSiteKey) {
+    cfg.turnstileSiteKey = turnstileSiteKey;
   }
 
   const safeJson = JSON.stringify(cfg).replace(/</g, '\\u003c');

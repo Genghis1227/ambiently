@@ -4,6 +4,9 @@ import { getCurrentUser, sendPinResetCode, verifyOtpCode } from '../../services/
 import { useDashboardStore } from '../../store/dashboardStore';
 import { createBackdropDismissHandlers } from '../../utils/modalBackdropGuard';
 import { getPinLockoutStatus, resetPinLockout } from '../../utils/pinSecurity';
+import { resolveStoredPinLength, type PinLength } from '../../utils/pinValidation';
+import { getTurnstileSiteKey } from '../../utils/turnstile';
+import { TurnstileWidget } from '../common/TurnstileWidget';
 
 interface PinOverlayProps {
   onUnlock: (pin: string) => boolean | Promise<boolean>;
@@ -11,6 +14,7 @@ interface PinOverlayProps {
   onPinRemoved: () => void;
   title?: string;
   subtitle?: string;
+  pinLength?: PinLength;
   onCancel?: () => void;
 }
 
@@ -34,8 +38,11 @@ export const PinOverlay: React.FC<PinOverlayProps> = ({
   onPinRemoved,
   title = 'Kiosk Locked',
   subtitle = 'Enter parent PIN to proceed',
+  pinLength,
   onCancel,
 }) => {
+  const storedPinLength = useDashboardStore((state) => resolveStoredPinLength(state.settings));
+  const expectedPinLength: PinLength = pinLength ?? storedPinLength;
   const [pin, setPin] = useState('');
   const [isVerifying, setIsVerifying] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -46,6 +53,9 @@ export const PinOverlay: React.FC<PinOverlayProps> = ({
   const [resetCode, setResetCode] = useState('');
   const [recoveryMessage, setRecoveryMessage] = useState('');
   const [isRecoveryBusy, setIsRecoveryBusy] = useState(false);
+  const [recoveryCaptchaToken, setRecoveryCaptchaToken] = useState<string | null>(null);
+  const [recoveryCaptchaResetKey, setRecoveryCaptchaResetKey] = useState(0);
+  const turnstileEnabled = Boolean(getTurnstileSiteKey());
   const dialogRef = useRef<HTMLDivElement>(null);
   const onUnlockRef = useRef(onUnlock);
   const onCancelRef = useRef(onCancel);
@@ -110,14 +120,14 @@ export const PinOverlay: React.FC<PinOverlayProps> = ({
     if (isVerifying || getPinLockoutStatus().isLockedOut) return;
     setErrorMsg('');
     setPin((prev) => {
-      if (prev.length >= 6) return prev;
+      if (prev.length >= expectedPinLength) return prev;
       const next = prev + digit;
-      if (next.length >= 4) {
-        checkPin(next);
+      if (next.length >= expectedPinLength) {
+        void checkPin(next);
       }
       return next;
     });
-  }, [isVerifying, checkPin]);
+  }, [isVerifying, checkPin, expectedPinLength]);
 
   const handleBackspace = useCallback(() => {
     if (isVerifying || lockoutSeconds > 0) return;
@@ -178,10 +188,18 @@ export const PinOverlay: React.FC<PinOverlayProps> = ({
   };
 
   const sendCode = async (email: string) => {
+    if (turnstileEnabled && !recoveryCaptchaToken) {
+      setRecoveryMessage('Please complete the verification check first.');
+      return;
+    }
     setIsRecoveryBusy(true);
     setRecoveryMessage('');
-    const res = await sendPinResetCode(email);
+    const res = await sendPinResetCode(email, recoveryCaptchaToken || undefined);
     setIsRecoveryBusy(false);
+    if (turnstileEnabled) {
+      setRecoveryCaptchaToken(null);
+      setRecoveryCaptchaResetKey((k) => k + 1);
+    }
     if (res.success) {
       setRecovery({ step: 'code', email });
     } else {
@@ -244,7 +262,7 @@ export const PinOverlay: React.FC<PinOverlayProps> = ({
 
         {/* PIN Indicator Dots */}
         <div className="flex gap-3 mb-3">
-          {[0, 1, 2, 3].map((idx) => (
+          {Array.from({ length: expectedPinLength }, (_, idx) => (
             <div
               key={idx}
               className={`w-4 h-4 rounded-full border transition-all ${
@@ -338,9 +356,16 @@ export const PinOverlay: React.FC<PinOverlayProps> = ({
                 We'll email a 6-digit code to {maskEmail(recovery.email)}, the account this screen is signed in to.
                 Entering it removes the PIN and the kiosk locks.
               </p>
+              {turnstileEnabled && (
+                <TurnstileWidget
+                  onToken={setRecoveryCaptchaToken}
+                  resetKey={recoveryCaptchaResetKey}
+                  className="w-full flex justify-center py-1"
+                />
+              )}
               <button
                 type="button"
-                disabled={isRecoveryBusy}
+                disabled={isRecoveryBusy || (turnstileEnabled && !recoveryCaptchaToken)}
                 onClick={() => sendCode(recovery.email)}
                 className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-xs text-white font-semibold transition-all cursor-pointer"
               >

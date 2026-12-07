@@ -211,6 +211,7 @@ function deviceOwnSettings(settings?: AppSettings): Partial<AppSettings> {
   return {
     pinLockEnabled: settings.pinLockEnabled,
     pinHash: settings.pinHash,
+    pinLength: settings.pinLength,
     lockFullscreenKiosk: settings.lockFullscreenKiosk,
     lockCanvasEditing: settings.lockCanvasEditing,
     lockSettingsAccess: settings.lockSettingsAccess,
@@ -424,7 +425,10 @@ export function onAuthStateChange(callback: (user: User | null, event: string) =
   };
 }
 
-export async function sendMagicLink(email: string): Promise<{ success: boolean; error?: string }> {
+export async function sendMagicLink(
+  email: string,
+  captchaToken?: string
+): Promise<{ success: boolean; error?: string }> {
   const sb = await getSupabaseAsync();
   if (!sb) return { success: false, error: 'Supabase credentials not configured in environment.' };
 
@@ -432,6 +436,7 @@ export async function sendMagicLink(email: string): Promise<{ success: boolean; 
     email,
     options: {
       emailRedirectTo: window.location.origin,
+      ...(captchaToken ? { captchaToken } : {}),
     },
   });
 
@@ -464,10 +469,19 @@ export async function verifyOtpCode(email: string, token: string): Promise<{ suc
 
 // Emails a sign-in code to the account this screen is signed in to, to remove a forgotten kiosk PIN
 // (see PinOverlay). It never creates an account.
-export async function sendPinResetCode(email: string): Promise<{ success: boolean; error?: string }> {
+export async function sendPinResetCode(
+  email: string,
+  captchaToken?: string
+): Promise<{ success: boolean; error?: string }> {
   const sb = await getSupabaseAsync();
   if (!sb) return { success: false, error: 'Cloud sync is not set up on this screen.' };
-  const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: false } });
+  const { error } = await sb.auth.signInWithOtp({
+    email,
+    options: {
+      shouldCreateUser: false,
+      ...(captchaToken ? { captchaToken } : {}),
+    },
+  });
   return error ? { success: false, error: error.message } : { success: true };
 }
 

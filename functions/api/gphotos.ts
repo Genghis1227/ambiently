@@ -3,6 +3,7 @@
 // Supports deep pagination via Google Photos batchexecute RPC to accommodate large albums (e.g. 7,000+ photos)
 
 import { fetchExternal, externalFetchErrorResponse, refuseOtherSites } from '../_shared/fetchExternal';
+import { MAX_SECRET_FEED_POST_BODY_BYTES, readBoundedJsonBody } from '../_shared/boundedJsonBody';
 
 // Share links start on one of the first three hosts. Google may pass through its sign-in or consent
 // pages, which then fail to parse like any other page without photos.
@@ -16,21 +17,23 @@ interface PagesContext {
   request: Request;
 }
 
-export async function onRequestGet(context: PagesContext): Promise<Response> {
-  const refused = refuseOtherSites(context.request);
-  if (refused) return refused;
-
-  const url = new URL(context.request.url);
-  const shareUrl = url.searchParams.get('url');
+async function handleGphotosRequest(
+  request: Request,
+  shareUrl: string | null,
+  rawMaxPhotos: unknown
+): Promise<Response> {
   // Optional maxPhotos parameter (defaults to 10000 to cover large albums). Each 300 more photos is
   // another request to Google, so it can't go higher than that.
-  const maxPhotosParam = parseInt(url.searchParams.get('maxPhotos') || String(MAX_PHOTOS), 10);
+  const maxPhotosParam =
+    typeof rawMaxPhotos === 'number'
+      ? Math.trunc(rawMaxPhotos)
+      : parseInt(String(rawMaxPhotos ?? MAX_PHOTOS), 10);
   const maxPhotos = isNaN(maxPhotosParam) || maxPhotosParam <= 0 ? MAX_PHOTOS : Math.min(maxPhotosParam, MAX_PHOTOS);
 
-  if (!shareUrl) {
-    return new Response(JSON.stringify({ error: 'Missing "url" query parameter' }), {
+  if (!shareUrl || !shareUrl.trim()) {
+    return new Response(JSON.stringify({ error: 'Missing "url" parameter' }), {
       status: 400,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
     });
   }
 
@@ -57,7 +60,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     const fetchRes = await fetchExternal(parsedShareUrl.toString(), {
       maxBytes: MAX_PAGE_BYTES,
       allowedHosts: GOOGLE_HOSTS,
-      signal: context.request.signal,
+      signal: request.signal,
       headers: {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -117,7 +120,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     let page = 1;
 
     while (token && albumId && page < maxPages && collectedUrls.size < maxPhotos) {
-      if (context.request.signal?.aborted) break;
+      if (request.signal?.aborted) break;
       const remainingMs = deadlineMs - Date.now();
       if (remainingMs <= 1000) break;
       page++;
@@ -131,7 +134,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
           maxBytes: MAX_PAGE_BYTES,
           timeoutMs: Math.min(10_000, remainingMs),
           allowedHosts: GOOGLE_HOSTS,
-          signal: context.request.signal,
+          signal: request.signal,
           method: 'POST',
           headers: {
             'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
@@ -190,4 +193,25 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       { status: 500, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } }
     );
   }
+}
+
+export async function onRequestGet(context: PagesContext): Promise<Response> {
+  const refused = refuseOtherSites(context.request);
+  if (refused) return refused;
+
+  const url = new URL(context.request.url);
+  const shareUrl = url.searchParams.get('url');
+  const maxPhotos = url.searchParams.get('maxPhotos');
+  return handleGphotosRequest(context.request, shareUrl, maxPhotos);
+}
+
+export async function onRequestPost(context: PagesContext): Promise<Response> {
+  const refused = refuseOtherSites(context.request);
+  if (refused) return refused;
+
+  const parsed = await readBoundedJsonBody(context.request, MAX_SECRET_FEED_POST_BODY_BYTES);
+  if (!parsed.ok) return parsed.response;
+
+  const shareUrl = typeof parsed.data.url === 'string' ? parsed.data.url : null;
+  return handleGphotosRequest(context.request, shareUrl, parsed.data.maxPhotos);
 }

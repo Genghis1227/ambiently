@@ -58,7 +58,7 @@ import {
 } from '../services/syncMerge';
 import { inferCuratedCategoryId } from '../data/curatedScenery';
 import { applySharedPhotoUpdateToWidgets, sanitizeRestoredPhotoWidget } from '../utils/photoSourceIsolation';
-import { applyPinLockTransition, normalizePinLockSettings } from '../utils/pinValidation';
+import { applyPinLockTransition, isValidPinFormat, normalizePinLockSettings } from '../utils/pinValidation';
 import {
   getPinLockoutStatus,
   hashPinSecure,
@@ -1478,9 +1478,11 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
   setPinLock: async (pin) => {
     let pinHash: string | null = null;
     let pinLockEnabled = false;
-    if (pin && pin.length >= 4) {
+    let pinLength: 4 | 6 | undefined;
+    if (pin && isValidPinFormat(pin)) {
       pinHash = await hashPinSecure(pin);
       pinLockEnabled = true;
+      pinLength = pin.length === 6 ? 6 : 4;
     }
     resetPinLockout();
     const current = get().settings;
@@ -1493,7 +1495,7 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
     }
     const updated = {
       ...current,
-      ...applyPinLockTransition(current, pinHash),
+      ...applyPinLockTransition(current, pinHash, pinLength),
       updated_at: hasBoundCloudBoard ? nextMonotonicIso(current.updated_at) : current.updated_at,
     };
     set({ settings: updated, isUnlocked: !pinLockEnabled });

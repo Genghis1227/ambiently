@@ -125,8 +125,15 @@ import {
 import type { CanvasBackgroundTheme } from '../../types/dashboard';
 import { CreateCanvasModal } from '../dock/CreateCanvasModal';
 import { SupportPanel } from './SupportPanel';
-import { sanitizePinDigits, validatePinSetup } from '../../utils/pinValidation';
+import {
+  resolveStoredPinLength,
+  sanitizePinDigits,
+  validatePinSetup,
+  type PinLength,
+} from '../../utils/pinValidation';
 import { safeCssBackgroundUrl } from '../../utils/urlSecurity';
+import { getTurnstileSiteKey } from '../../utils/turnstile';
+import { TurnstileWidget } from '../common/TurnstileWidget';
 
 const ChangelogModal = React.lazy(() =>
   import('../changelog/ChangelogModal').then((m) => ({ default: m.ChangelogModal }))
@@ -245,6 +252,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     widgets.filter((w) => !w.deleted_at && w.type === 'photo_frame').map((w) => w.tabId)
   );
 
+  const [pinLengthChoice, setPinLengthChoice] = useState<PinLength>(() =>
+    resolveStoredPinLength(settings)
+  );
   const [pinInput, setPinInput] = useState('');
   const [pinConfirmInput, setPinConfirmInput] = useState('');
   const [isChangingPin, setIsChangingPin] = useState(false);
@@ -268,6 +278,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [isSendingCode, setIsSendingCode] = useState(false);
   const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
   const [authMessage, setAuthMessage] = useState('');
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
+  const turnstileEnabled = Boolean(getTurnstileSiteKey());
   const [syncLoading, setSyncLoading] = useState(false);
   const [isSignOutConfirmOpen, setIsSignOutConfirmOpen] = useState(false);
   const [isConfirmingReset, setIsConfirmingReset] = useState(false);
@@ -357,7 +370,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   if (!isOpen) return null;
 
-  const pinValidation = validatePinSetup(pinInput, pinConfirmInput);
+  const pinValidation = validatePinSetup(pinInput, pinConfirmInput, pinLengthChoice);
 
   const handleFactoryReset = async () => {
     setIsResetting(true);
@@ -383,6 +396,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       ...settings,
       pinLockEnabled: hasActivePin,
       pinHash: hasActivePin ? settings.pinHash : null,
+      pinLength: hasActivePin ? resolveStoredPinLength(settings) : undefined,
       lockCanvasEditing: hasActivePin ? settings.lockCanvasEditing : false,
       lockFullscreenKiosk: hasActivePin ? settings.lockFullscreenKiosk : false,
       lockSettingsAccess: hasActivePin ? settings.lockSettingsAccess : true,
@@ -450,10 +464,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleSendMagicLink = async () => {
     if (!emailInput.trim()) return;
+    if (turnstileEnabled && !captchaToken) {
+      setAuthMessage('Please complete the verification check first.');
+      return;
+    }
     setIsSendingCode(true);
     setAuthMessage('Sending login code and link...');
-    const res = await sendMagicLink(emailInput.trim());
+    const res = await sendMagicLink(emailInput.trim(), captchaToken || undefined);
     setIsSendingCode(false);
+    if (turnstileEnabled) {
+      setCaptchaToken(null);
+      setCaptchaResetKey((k) => k + 1);
+    }
     if (res.success) {
       setAuthStep('otp');
       setOtpInput('');
@@ -1950,7 +1972,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </p>
                 {!hasActiveParentPin && (
                   <p className="text-[11px] text-amber-300/90 pt-0.5">
-                    Requires a 4-digit Parent PIN first.{' '}
+                    Requires a Parent PIN (4 or 6 digits) first.{' '}
                     <button
                       type="button"
                       onClick={() => setActiveTab('system')}
@@ -1968,7 +1990,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 title={
                   hasActiveParentPin
                     ? 'Toggle canvas layout lock'
-                    : 'Set up a 4-digit Parent PIN under System & Security first'
+                    : 'Set up a Parent PIN under System & Security first'
                 }
                 onClick={() => {
                   if (!hasActiveParentPin) return;
@@ -3066,12 +3088,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <button
                         type="button"
                         onClick={handleSendMagicLink}
-                        disabled={isSendingCode}
-                        className="text-cyan-400 hover:text-cyan-300 hover:underline cursor-pointer font-medium"
+                        disabled={isSendingCode || (turnstileEnabled && !captchaToken)}
+                        className="text-cyan-400 hover:text-cyan-300 hover:underline disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer font-medium"
                       >
                         {isSendingCode ? 'Sending...' : 'Resend Code'}
                       </button>
                     </div>
+                    {turnstileEnabled && (
+                      <TurnstileWidget
+                        onToken={setCaptchaToken}
+                        resetKey={captchaResetKey}
+                        className="pt-1"
+                      />
+                    )}
                   </div>
                 </div>
               ) : (
@@ -3094,7 +3123,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       type="button"
                       onClick={handleSendMagicLink}
-                      disabled={isSendingCode || !emailInput.trim()}
+                      disabled={isSendingCode || !emailInput.trim() || (turnstileEnabled && !captchaToken)}
                       className="px-3.5 py-1.5 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold text-white rounded-lg flex items-center gap-1.5 transition-all cursor-pointer shrink-0"
                     >
                       {isSendingCode ? (
@@ -3105,6 +3134,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <span>{isSendingCode ? 'Sending...' : 'Send Login Code'}</span>
                     </button>
                   </div>
+                  {turnstileEnabled && (
+                    <TurnstileWidget
+                      onToken={setCaptchaToken}
+                      resetKey={captchaResetKey}
+                      className="pt-1"
+                    />
+                  )}
                 </div>
               )}
               {authMessage && (
@@ -3458,7 +3494,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <span className="text-xs font-medium text-gray-300">Parent PIN Authorization</span>
                   {settings.pinLockEnabled ? (
                     <span className="text-xs text-emerald-400 font-semibold flex items-center gap-1">
-                      <Lock className="w-3.5 h-3.5" /> PIN Active
+                      <Lock className="w-3.5 h-3.5" /> PIN Active ({resolveStoredPinLength(settings)}-digit)
                     </span>
                   ) : (
                     <span className="text-xs text-gray-400">No PIN configured</span>
@@ -3466,40 +3502,72 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 {!settings.pinLockEnabled || isChangingPin ? (
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] text-gray-400 mr-1">PIN Length:</span>
+                      {([4, 6] as const).map((len) => (
+                        <button
+                          key={len}
+                          type="button"
+                          onClick={() => {
+                            if (pinLengthChoice === len) return;
+                            setPinLengthChoice(len);
+                            setPinInput('');
+                            setPinConfirmInput('');
+                          }}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                            pinLengthChoice === len
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-gray-800 text-gray-400 hover:text-white'
+                          }`}
+                        >
+                          {len} digits
+                        </button>
+                      ))}
+                    </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <input
                         type="password"
                         inputMode="numeric"
-                        maxLength={4}
-                        aria-label={isChangingPin ? 'New 4-digit PIN' : 'Enter 4-digit PIN'}
-                        placeholder={isChangingPin ? 'New 4-digit PIN' : 'Enter 4-digit PIN'}
+                        maxLength={pinLengthChoice}
+                        aria-label={
+                          isChangingPin
+                            ? `New ${pinLengthChoice}-digit PIN`
+                            : `Enter ${pinLengthChoice}-digit PIN`
+                        }
+                        placeholder={
+                          isChangingPin
+                            ? `New ${pinLengthChoice}-digit PIN`
+                            : `Enter ${pinLengthChoice}-digit PIN`
+                        }
                         value={pinInput}
                         onChange={(e) => {
-                          const next = sanitizePinDigits(e.target.value);
+                          const next = sanitizePinDigits(e.target.value, pinLengthChoice);
                           setPinInput(next);
-                          if (next.length === 4 && pinInput.length < 4) {
+                          if (next.length === pinLengthChoice && pinInput.length < pinLengthChoice) {
                             pinConfirmRef.current?.focus();
                           }
                         }}
-                        className="bg-gray-900 border border-gray-700 rounded-lg px-3 py-1.5 text-sm text-white focus:outline-none focus:border-blue-500 w-40 font-mono tracking-widest text-center"
+                        className="bg-gray-900 border border-gray-700 rounded-lg px-3 py-1.5 text-sm text-white focus:outline-none focus:border-blue-500 w-44 font-mono tracking-widest text-center"
                       />
                       <input
                         ref={pinConfirmRef}
                         type="password"
                         inputMode="numeric"
-                        maxLength={4}
-                        aria-label="Confirm 4-digit PIN"
+                        maxLength={pinLengthChoice}
+                        aria-label={`Confirm ${pinLengthChoice}-digit PIN`}
                         placeholder="Confirm PIN"
                         value={pinConfirmInput}
-                        onChange={(e) => setPinConfirmInput(sanitizePinDigits(e.target.value))}
+                        onChange={(e) =>
+                          setPinConfirmInput(sanitizePinDigits(e.target.value, pinLengthChoice))
+                        }
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' && pinValidation.canSubmit) {
                             e.preventDefault();
                             void handleSavePin();
                           }
                         }}
-                        className={`bg-gray-900 border rounded-lg px-3 py-1.5 text-sm text-white focus:outline-none w-40 font-mono tracking-widest text-center ${
+                        className={`bg-gray-900 border rounded-lg px-3 py-1.5 text-sm text-white focus:outline-none w-44 font-mono tracking-widest text-center ${
                           pinValidation.hasMismatch
                             ? 'border-rose-500/70 focus:border-rose-400'
                             : 'border-gray-700 focus:border-blue-500'
@@ -3541,6 +3609,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        setPinLengthChoice(resolveStoredPinLength(settings));
                         setPinInput('');
                         setPinConfirmInput('');
                         setPinSuccess(false);
@@ -3575,7 +3644,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </span>
                     {!hasActiveParentPin && (
                       <span className="text-[11px] text-amber-300/90 block pt-0.5">
-                        Configure and enable a 4-digit Parent PIN above to use layout lock.
+                        Configure and enable a Parent PIN (4 or 6 digits) above to use layout lock.
                       </span>
                     )}
                   </div>
@@ -3586,7 +3655,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     title={
                       hasActiveParentPin
                         ? 'Toggle canvas layout lock'
-                        : 'Set a 4-digit Parent PIN above first'
+                        : 'Set a Parent PIN above first'
                     }
                     onClick={() => {
                       if (!hasActiveParentPin) return;

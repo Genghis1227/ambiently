@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.8.19] - 2026-12-07
+
+### Security
+- **Opt-In Cloudflare Turnstile Auth Integration (`src/utils/turnstile.ts`, `src/components/common/TurnstileWidget.tsx`, `src/services/supabase.ts`, `SettingsModal.tsx`, `ShareBoardModal.tsx`, `PinOverlay.tsx`, `server/index.ts`, `public/_headers`, `.env.example`):** Added optional Cloudflare Turnstile bot protection configured via runtime `TURNSTILE_SITE_KEY` (`window.__AMBIENTLY_CONFIG__`) or build-time `VITE_TURNSTILE_SITE_KEY`, wired optional `captchaToken` into `sendMagicLink` and `sendPinResetCode`, added `https://challenges.cloudflare.com` to CSP `script-src`, and kept zero-config/CI/local deployments 100% seamless when unset.
+- **Secret Feed Proxy Migration to `POST` JSON Bodies (`functions/_shared/boundedJsonBody.ts`, `functions/api/ical.ts`, `functions/api/gphotos.ts`, `functions/api/gdrive.ts`, `server/index.ts`, `vite.config.ts`, `src/services/feeds.ts`, `src/services/photos.ts`):** Added `onRequestPost` handlers with an 8 KB bounded JSON body reader and `refuseOtherSites` protection (sharing `/api/ical`'s `5/min` refresh rate limit across GET and POST), registered `POST` routes in `server/index.ts` and Vite dev middleware, and migrated client calendar/Google Photos/Google Drive fetches from GET query strings to POST JSON bodies while keeping `onRequestGet` backward-compatible.
+- **Optional 6-Digit Parent PIN Support (`src/utils/pinValidation.ts`, `src/utils/pinSecurity.ts`, `src/types/dashboard.ts`, `src/store/dashboardStore.ts`, `src/services/supabase.ts`, `src/services/syncMerge.ts`, `PinOverlay.tsx`, `SettingsModal.tsx`):** Added device-local `pinLength?: 4 | 6` support so parents can choose a 4-digit or 6-digit numeric PIN with seamless backward compatibility for existing 4-digit PIN hashes.
+
 ## [0.8.18] - 2026-12-07
 
 ### Security
