@@ -164,6 +164,7 @@ export async function fetchHaNowPlaying(params: {
       mediaKind: 'unknown',
       canControl: false,
       blockedByLanGate: res.blockedByLanGate,
+      lanBlockedByHost: res.lanBlockedByHost,
       error: res.error,
     };
   }

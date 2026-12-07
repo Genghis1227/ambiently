@@ -33,5 +33,6 @@ export interface NowPlayingTrackState {
   isMuted?: boolean;
   canControl: boolean;
   blockedByLanGate?: boolean;
+  lanBlockedByHost?: boolean;
   error?: string;
 }

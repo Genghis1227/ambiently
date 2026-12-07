@@ -124,6 +124,8 @@ export interface HomelabApiCheckRequest {
 
 export interface HomelabApiCheckResponse {
   lanAllowed: boolean;
+  /** AMBIENTLY_ALLOW_PRIVATE_FEEDS=true, but the dashboard was opened under a name the server doesn't trust */
+  lanBlockedByHost?: boolean;
   checkedAt: string;
   services: HomelabServiceStatus[];
   entities: HomeAssistantEntityReading[];
@@ -174,6 +176,7 @@ export interface HaMediaPlayerResponse {
   artworkKey?: string;
   artworkUnchanged?: boolean;
   blockedByLanGate?: boolean;
+  lanBlockedByHost?: boolean;
   error?: string;
 }
 

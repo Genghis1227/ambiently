@@ -17,6 +17,12 @@ export class ExternalFetchError extends Error {
 // Names that only mean something inside a home or office network
 const PRIVATE_NAME_ENDINGS = ['localhost', 'local', 'internal', 'intranet', 'lan', 'home', 'localdomain', 'home.arpa'];
 
+/** True for a one-word name or a name that ends in one of PRIVATE_NAME_ENDINGS: nobody can own one in public DNS. */
+export function isHomeNetworkName(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, '');
+  return !host.includes('.') || PRIVATE_NAME_ENDINGS.some((end) => host === end || host.endsWith(`.${end}`));
+}
+
 // Loopback, "this network", link-local (cloud metadata), Alibaba IMDS, multicast and reserved — ALWAYS blocked even in LAN mode
 const ALWAYS_BLOCKED_IPV4: [number, number][] = [
   [0x00000000, 8], [0x646464c8, 32], [0x7f000000, 8], [0xa9fe0000, 16],
@@ -35,12 +41,41 @@ function matchesIpv4Ranges(host: string, ranges: [number, number][]): boolean {
   return ranges.some(([base, bits]) => (value >>> (32 - bits)) === (base >>> (32 - bits)));
 }
 
-function isSelfHostedLanFeedsAllowed(): boolean {
+function isPrivateFeedsSettingOn(): boolean {
   return (
     typeof process !== 'undefined' &&
     typeof process.env !== 'undefined' &&
     process.env.AMBIENTLY_ALLOW_PRIVATE_FEEDS === 'true'
   );
+}
+
+// The self-hosted server sets this to say whether the request it is handling may reach the home
+// network (server/index.ts). It says no when the dashboard was opened under a name that someone
+// else could own: a web page on that name can point the name at this server (DNS rebinding) and
+// then use the server to look around the home network.
+let homeNetworkGate: (() => boolean) | null = null;
+
+export function setHomeNetworkGate(gate: (() => boolean) | null): void {
+  homeNetworkGate = gate;
+}
+
+/** Whether the request being handled may reach the home network. */
+export function isHomeNetworkAllowed(): boolean {
+  return isPrivateFeedsSettingOn() && (homeNetworkGate === null || homeNetworkGate());
+}
+
+/** True when AMBIENTLY_ALLOW_PRIVATE_FEEDS=true but the dashboard was opened under a name that isn't trusted. */
+export function isHomeNetworkRefusedForHost(): boolean {
+  return isPrivateFeedsSettingOn() && homeNetworkGate !== null && !homeNetworkGate();
+}
+
+export const HOME_NETWORK_HOST_HINT =
+  'Home network addresses work only when the dashboard is opened by its IP address, a one-word name, or a name ending in .local or .lan. To open it under another name, add that name to AMBIENTLY_ALLOWED_HOSTS.';
+
+function withHomeNetworkHint(message: string, allowPrivateNetwork: boolean, allowedHosts?: string[]): string {
+  return allowPrivateNetwork && !allowedHosts && isHomeNetworkRefusedForHost()
+    ? `${message} ${HOME_NETWORK_HOST_HINT}`
+    : message;
 }
 
 /**
@@ -57,9 +92,13 @@ export function checkPublicHttpsUrl(raw: string, allowedHosts?: string[], allowP
     throw new ExternalFetchError('Malformed URL.', 400);
   }
 
-  const allowLan = allowPrivateNetwork && !allowedHosts && isSelfHostedLanFeedsAllowed();
+  const allowLan = allowPrivateNetwork && !allowedHosts && isHomeNetworkAllowed();
+  const homeNetworkRefusal = (message: string) =>
+    new ExternalFetchError(withHomeNetworkHint(message, allowPrivateNetwork, allowedHosts), 400);
   if (url.protocol !== 'https:' && !(allowLan && url.protocol === 'http:')) {
-    throw new ExternalFetchError('Only HTTPS addresses are allowed.', 400);
+    throw url.protocol === 'http:'
+      ? homeNetworkRefusal('Only HTTPS addresses are allowed.')
+      : new ExternalFetchError('Only HTTPS addresses are allowed.', 400);
   }
 
   // The URL parser has already turned forms like 2130706433 or 0x7f.1 into dotted IPv4
@@ -74,11 +113,14 @@ export function checkPublicHttpsUrl(raw: string, allowedHosts?: string[], allowP
     throw new ExternalFetchError('Private or internal network addresses are not allowed.', 400);
   }
   if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
-    if (matchesIpv4Ranges(host, ALWAYS_BLOCKED_IPV4) || (!allowLan && matchesIpv4Ranges(host, LAN_IPV4))) {
+    if (matchesIpv4Ranges(host, ALWAYS_BLOCKED_IPV4)) {
       throw new ExternalFetchError('Private or internal network addresses are not allowed.', 400);
     }
-  } else if (!allowLan && (!host.includes('.') || PRIVATE_NAME_ENDINGS.some((end) => host === end || host.endsWith(`.${end}`)))) {
-    throw new ExternalFetchError('Private or internal network addresses are not allowed.', 400);
+    if (!allowLan && matchesIpv4Ranges(host, LAN_IPV4)) {
+      throw homeNetworkRefusal('Private or internal network addresses are not allowed.');
+    }
+  } else if (!allowLan && isHomeNetworkName(host)) {
+    throw homeNetworkRefusal('Private or internal network addresses are not allowed.');
   }
   return url;
 }
@@ -384,7 +426,7 @@ export async function fetchExternal(rawUrl: string, options: ExternalFetchOption
   const { maxBytes, timeoutMs = 10_000, maxRedirects = 5, allowedHosts } = options;
   const allowPrivateNetwork = Boolean(options.allowPrivateNetwork);
   let url = checkPublicHttpsUrl(rawUrl, allowedHosts, allowPrivateNetwork);
-  const allowLan = allowPrivateNetwork && !allowedHosts && isSelfHostedLanFeedsAllowed();
+  const allowLan = allowPrivateNetwork && !allowedHosts && isHomeNetworkAllowed();
   const doFetch: GuardedFetch = (allowLan ? guardedFetchPrivateAllowed : guardedFetchPublic) ?? fetch;
   let method = options.method || 'GET';
   let body = options.body;
@@ -458,7 +500,10 @@ export async function fetchExternal(rawUrl: string, options: ExternalFetchOption
   } catch (err) {
     if (err instanceof ExternalFetchError) throw err;
     if (isBlockedAddressError(err)) {
-      throw new ExternalFetchError('Private or internal network addresses are not allowed.', 400);
+      throw new ExternalFetchError(
+        withHomeNetworkHint('Private or internal network addresses are not allowed.', allowPrivateNetwork, allowedHosts),
+        400
+      );
     }
     if (controller.signal.aborted) {
       throw new ExternalFetchError(`No answer within ${Math.round(timeoutMs / 1000)} seconds.`, 504);

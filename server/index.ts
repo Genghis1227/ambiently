@@ -1,5 +1,7 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { pipeline } from 'node:stream';
 import { promisify } from 'node:util';
@@ -20,6 +22,7 @@ import {
   onRequestGet as handleHomelabGet,
   onRequestPost as handleHomelabPost,
 } from '../functions/api/homelab';
+import { isHomeNetworkName, setHomeNetworkGate } from '../functions/_shared/fetchExternal';
 import { installAddressGuard } from './addressGuard';
 
 type ApiHandler = (ctx: { request: Request }) => Promise<Response>;
@@ -120,23 +123,53 @@ export function parseValidatedHostHeader(rawHost: string | undefined): string | 
   return host;
 }
 
+function parseAllowedHosts(allowedHostsRaw: string | undefined): string[] {
+  return (allowedHostsRaw || '')
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+/** The name or address in a checked Host header, without the port ([::1] keeps its brackets). */
+function hostnameWithoutPort(validHost: string): string {
+  const normalizedHost = validHost.toLowerCase();
+  return normalizedHost.startsWith('[')
+    ? normalizedHost.replace(/\]:\d+$/, ']')
+    : normalizedHost.replace(/:\d+$/, '');
+}
+
 /**
  * Checks optional `AMBIENTLY_ALLOWED_HOSTS` allowlist (comma-separated hostnames or host:port).
  */
 export function isHostAllowedByEnv(validHost: string, allowedHostsRaw = process.env.AMBIENTLY_ALLOWED_HOSTS): boolean {
-  const raw = (allowedHostsRaw || '').trim();
-  if (!raw) return true;
-  const normalizedHost = validHost.toLowerCase();
-  const hostnameOnly = normalizedHost.startsWith('[')
-    ? normalizedHost.replace(/\]:\d+$/, ']')
-    : normalizedHost.replace(/:\d+$/, '');
-  const allowed = raw
-    .split(',')
-    .map((entry) => entry.trim().toLowerCase())
-    .filter(Boolean);
+  const allowed = parseAllowedHosts(allowedHostsRaw);
   if (allowed.length === 0) return true;
-  return allowed.includes(normalizedHost) || allowed.includes(hostnameOnly);
+  return allowed.includes(validHost.toLowerCase()) || allowed.includes(hostnameWithoutPort(validHost));
 }
+
+/**
+ * Whether an /api request that came in under this Host header may reach the home network when
+ * AMBIENTLY_ALLOW_PRIVATE_FEEDS=true. A web page can point a name its owner controls at this server
+ * (DNS rebinding), and the browser then lets that page read this server's answers. So unless
+ * AMBIENTLY_ALLOWED_HOSTS lists the names this server answers to, or AMBIENTLY_API_KEY makes every
+ * request carry a key such a page doesn't have, only names that nobody can own in public DNS count:
+ * IP addresses, one-word names, and names like ambiently.local or pi.lan.
+ */
+export function mayReachHomeNetwork(
+  validHost: string,
+  allowedHostsRaw = process.env.AMBIENTLY_ALLOWED_HOSTS,
+  apiKeyRaw = process.env.AMBIENTLY_API_KEY
+): boolean {
+  // isHostAllowedByEnv has already refused every name that isn't on the list
+  if (parseAllowedHosts(allowedHostsRaw).length > 0) return true;
+  if ((apiKeyRaw || '').trim()) return true;
+  const hostname = hostnameWithoutPort(validHost);
+  if (hostname.startsWith('[') || net.isIPv4(hostname)) return true;
+  return isHomeNetworkName(hostname);
+}
+
+// For the /api request being handled: may it reach the home network? (mayReachHomeNetwork)
+const homeNetworkScope = new AsyncLocalStorage<boolean>();
 const MAX_GZIP_CACHE_ITEMS = 96;
 
 function buildRuntimeConfigScript(): string {
@@ -486,7 +519,9 @@ async function handleApiRoute(
       headers,
       ...(requestBody ? { body: new Uint8Array(requestBody) } : {}),
     });
-    const webResponse = await handler({ request: webRequest });
+    const webResponse = await homeNetworkScope.run(mayReachHomeNetwork(host), () =>
+      handler({ request: webRequest })
+    );
 
     res.statusCode = webResponse.status;
     webResponse.headers.forEach((val, key) => {
@@ -534,6 +569,7 @@ async function handleApiRoute(
 
 export function createAmbientlyServer(): http.Server {
   installAddressGuard();
+  setHomeNetworkGate(() => homeNetworkScope.getStore() ?? false);
   const activeDistRoot = getDistRoot();
   const server = http.createServer(async (req, res) => {
     const rawUrl = req.url || '/';
@@ -644,11 +680,11 @@ if (isMainEntry) {
     );
     if (
       process.env.AMBIENTLY_ALLOW_PRIVATE_FEEDS === 'true' &&
-      !process.env.AMBIENTLY_ALLOWED_HOSTS?.trim() &&
+      parseAllowedHosts(process.env.AMBIENTLY_ALLOWED_HOSTS).length === 0 &&
       !process.env.AMBIENTLY_API_KEY?.trim()
     ) {
       console.warn(
-        '[ambiently-security] AMBIENTLY_ALLOW_PRIVATE_FEEDS=true is enabled without AMBIENTLY_ALLOWED_HOSTS or AMBIENTLY_API_KEY. Set AMBIENTLY_ALLOWED_HOSTS (or AMBIENTLY_API_KEY) on LAN hosts to mitigate DNS rebinding.'
+        '[ambiently-security] AMBIENTLY_ALLOW_PRIVATE_FEEDS=true: home network addresses work only when the dashboard is opened by its IP address, a one-word name, or a name ending in .local or .lan. To open it under another name, add that name to AMBIENTLY_ALLOWED_HOSTS.'
       );
     }
   });

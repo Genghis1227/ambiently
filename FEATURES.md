@@ -285,6 +285,7 @@ Browse and filter all widget tiles across 4 organized categories (**Household & 
 * **Opt-In Private Home LAN Feeds (`AMBIENTLY_ALLOW_PRIVATE_FEEDS=true`):**
   * Enables self-hosted home-lab deployments to subscribe to private RFC1918 LAN / Tailscale / `.local` `.ics` calendars and RSS feeds (e.g., Nextcloud, Radicale, Home Assistant, FreshRSS) while keeping loopback (`127.0.0.1` / `localhost`) and cloud metadata (`169.254.169.254`) strictly blocked.
   * Applies to calendars and RSS only. The web preview, reader and wishlist/recipe link previews never reach the home network.
+  * Works only when the dashboard is opened by its IP address, a one-word name, or a `.local` / `.lan` / `.home.arpa` / `.internal` name, unless `AMBIENTLY_ALLOWED_HOSTS` or `AMBIENTLY_API_KEY` is set. This stops a web page that points its own name at the server (DNS rebinding) from probing the home network or reading camera snapshots through it.
 * **Self-Hosted Security Parity (`server/index.ts`, `server/addressGuard.ts`):**
   * Sends the same `public/_headers` protections as Cloudflare Pages (Content-Security-Policy, Permissions-Policy, HSTS) with every page.
   * Checks the address every outgoing feed/preview request resolves to, so a public name that points at `127.0.0.1`, the home network or cloud metadata (for example `127.0.0.1.nip.io`) is refused like the address itself.

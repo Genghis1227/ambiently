@@ -69,6 +69,7 @@ export const HomelabSettingsPanel: React.FC<HomelabSettingsPanelProps> = ({
   setRefreshIntervalSec,
 }) => {
   const [lanAllowed, setLanAllowed] = useState<boolean | null>(null);
+  const [lanBlockedByHost, setLanBlockedByHost] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const [newSvcName, setNewSvcName] = useState('');
   const [newSvcUrl, setNewSvcUrl] = useState('');
@@ -81,7 +82,10 @@ export const HomelabSettingsPanel: React.FC<HomelabSettingsPanelProps> = ({
   useEffect(() => {
     const controller = new AbortController();
     void fetchHomelabCapabilities(controller.signal)
-      .then((res) => setLanAllowed(res.lanAllowed))
+      .then((res) => {
+        setLanAllowed(res.lanAllowed);
+        setLanBlockedByHost(res.lanBlockedByHost);
+      })
       .catch(() => setLanAllowed(null));
     return () => controller.abort();
   }, []);
@@ -216,12 +220,22 @@ export const HomelabSettingsPanel: React.FC<HomelabSettingsPanelProps> = ({
       {lanAllowed === false && (
         <div className="p-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 text-[11px] text-amber-200 flex items-start gap-2">
           <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-          <span>
-            Private LAN (<code className="font-mono">192.168.x.x</code> /{' '}
-            <code className="font-mono">.local</code>) endpoints & camera snapshots are disabled on
-            this server. Set <code className="font-mono">AMBIENTLY_ALLOW_PRIVATE_FEEDS=true</code> in
-            Docker / Pi or point to public HTTPS reverse-proxy URLs.
-          </span>
+          {lanBlockedByHost ? (
+            <span>
+              Private LAN endpoints & camera snapshots work only when this dashboard is opened by
+              its IP address, a one-word name, or a name ending in{' '}
+              <code className="font-mono">.local</code> or <code className="font-mono">.lan</code>.
+              To use <code className="font-mono">{window.location.hostname}</code>, add it to{' '}
+              <code className="font-mono">AMBIENTLY_ALLOWED_HOSTS</code> on the server.
+            </span>
+          ) : (
+            <span>
+              Private LAN (<code className="font-mono">192.168.x.x</code> /{' '}
+              <code className="font-mono">.local</code>) endpoints & camera snapshots are disabled on
+              this server. Set <code className="font-mono">AMBIENTLY_ALLOW_PRIVATE_FEEDS=true</code> in
+              Docker / Pi or point to public HTTPS reverse-proxy URLs.
+            </span>
+          )}
         </div>
       )}
 

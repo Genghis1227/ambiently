@@ -1,10 +1,118 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { checkPublicHttpsUrl, ExternalFetchError } from '../functions/_shared/fetchExternal';
+import {
+  checkPublicHttpsUrl,
+  ExternalFetchError,
+  isHomeNetworkAllowed,
+  setHomeNetworkGate,
+} from '../functions/_shared/fetchExternal';
+import { mayReachHomeNetwork } from '../server/index';
+
+/** fetch() can't set Host, so this sends the request the way a page on another name would arrive. */
+function requestWithHost(
+  baseUrl: string,
+  method: 'GET' | 'POST',
+  pathAndQuery: string,
+  host: string,
+  body?: unknown
+): Promise<{ status: number; json: any }> {
+  const { port } = new URL(baseUrl);
+  const payload = body === undefined ? undefined : JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port: Number(port),
+        method,
+        path: pathAndQuery,
+        headers: {
+          Host: host,
+          'Sec-Fetch-Site': 'same-origin',
+          ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+        },
+      },
+      (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => (text += chunk));
+        res.on('end', () => {
+          try {
+            resolve({ status: res.statusCode || 0, json: JSON.parse(text) });
+          } catch (err) {
+            reject(err);
+          }
+        });
+      }
+    );
+    req.on('error', reject);
+    req.end(payload);
+  });
+}
+
+describe('Home network access only under names nobody else can own (DNS rebinding)', () => {
+  it('trusts IP addresses, one-word names and home-network names, but not public names', () => {
+    for (const host of [
+      '192.168.1.20:8080',
+      '100.101.102.103',
+      '[fd7a:115c:a1e0::1]:8080',
+      'raspberrypi:8080',
+      'localhost:8080',
+      'ambiently.local',
+      'AMBIENTLY.LOCAL.',
+      'pi.lan:8080',
+      'dash.home.arpa',
+    ]) {
+      assert.equal(mayReachHomeNetwork(host, '', ''), true, `${host} should be trusted`);
+    }
+    for (const host of [
+      'attacker.example',
+      'attacker.example:8080',
+      '192.168.1.20.nip.io',
+      'ambiently.local.attacker.example',
+      'pi.tail1234.ts.net',
+      'evil.com.',
+    ]) {
+      assert.equal(mayReachHomeNetwork(host, '', ''), false, `${host} must not be trusted`);
+    }
+    // A list of names, or an API key, already keeps a rebinding page out
+    assert.equal(mayReachHomeNetwork('dashboard.example.com', 'dashboard.example.com', ''), true);
+    assert.equal(mayReachHomeNetwork('attacker.example', '', 'some-key'), true);
+    // A list with no real entries is no list
+    assert.equal(mayReachHomeNetwork('attacker.example', ' , ', ''), false);
+  });
+
+  it('refuses home-network addresses with a hint when the server says this name is not trusted', () => {
+    process.env.AMBIENTLY_ALLOW_PRIVATE_FEEDS = 'true';
+    try {
+      setHomeNetworkGate(() => false);
+      assert.equal(isHomeNetworkAllowed(), false);
+      for (const url of ['http://192.168.1.50:5232/cal.ics', 'https://192.168.1.50/cal.ics', 'https://nextcloud.local/cal.ics']) {
+        assert.throws(
+          () => checkPublicHttpsUrl(url, undefined, true),
+          (err: unknown) => err instanceof ExternalFetchError && /AMBIENTLY_ALLOWED_HOSTS/.test(err.message),
+          url
+        );
+      }
+      // Loopback is refused whatever the name, so no hint
+      assert.throws(
+        () => checkPublicHttpsUrl('https://127.0.0.1/', undefined, true),
+        (err: unknown) => err instanceof ExternalFetchError && !/AMBIENTLY_ALLOWED_HOSTS/.test(err.message)
+      );
+
+      setHomeNetworkGate(() => true);
+      assert.equal(isHomeNetworkAllowed(), true);
+      assert.doesNotThrow(() => checkPublicHttpsUrl('http://192.168.1.50:5232/cal.ics', undefined, true));
+    } finally {
+      setHomeNetworkGate(null);
+      delete process.env.AMBIENTLY_ALLOW_PRIVATE_FEEDS;
+    }
+  });
+});
 
 describe('Self-hosted LAN feed URL validation (fetchExternal)', () => {
   it('blocks private LAN and HTTP addresses by default', () => {
@@ -79,6 +187,7 @@ describe('Standalone Ambiently HTTP Server (server/index.ts)', () => {
     delete process.env.SUPABASE_URL;
     delete process.env.SUPABASE_ANON_KEY;
     if (closeServer) await closeServer();
+    setHomeNetworkGate(null);
     if (tmpDistDir) fs.rmSync(tmpDistDir, { recursive: true, force: true });
   });
 
@@ -134,5 +243,65 @@ describe('Standalone Ambiently HTTP Server (server/index.ts)', () => {
 
     const unknownApiRes = await fetch(`${baseUrl}/api/does-not-exist`);
     assert.equal(unknownApiRes.status, 404);
+  });
+
+  it('lets only trusted dashboard names reach the home network when AMBIENTLY_ALLOW_PRIVATE_FEEDS=true', async () => {
+    const { port } = new URL(baseUrl);
+    const check = {
+      mode: 'check',
+      services: [{ id: 'nas', name: 'NAS', url: 'http://192.168.1.50:8080/', enabled: true }],
+      cameras: [{ id: 'door', name: 'Door', sourceType: 'snapshot_url', snapshotUrl: 'http://192.168.1.60/snap.jpg', enabled: true }],
+    };
+    process.env.AMBIENTLY_ALLOW_PRIVATE_FEEDS = 'true';
+    try {
+      // A page on a name its owner pointed at this server (DNS rebinding)
+      const rebound = `attacker.example:${port}`;
+      const caps = await requestWithHost(baseUrl, 'GET', '/api/homelab', rebound);
+      assert.equal(caps.status, 200);
+      assert.equal(caps.json.lanAllowed, false);
+      assert.equal(caps.json.lanBlockedByHost, true);
+
+      const probe = await requestWithHost(baseUrl, 'POST', '/api/homelab', rebound, check);
+      assert.equal(probe.status, 200);
+      assert.equal(probe.json.lanBlockedByHost, true);
+      assert.equal(probe.json.services[0].blockedByLanGate, true);
+      assert.match(probe.json.services[0].detail, /AMBIENTLY_ALLOWED_HOSTS/);
+      assert.equal(probe.json.cameras[0].blockedByLanGate, true);
+      assert.match(probe.json.cameras[0].error, /AMBIENTLY_ALLOWED_HOSTS/);
+      assert.equal(probe.json.cameras[0].imageDataUrl, undefined);
+
+      const ical = await requestWithHost(
+        baseUrl,
+        'GET',
+        `/api/ical?url=${encodeURIComponent('http://192.168.1.50/cal.ics')}`,
+        rebound
+      );
+      assert.equal(ical.status, 400);
+      assert.match(ical.json.error, /AMBIENTLY_ALLOWED_HOSTS/);
+
+      // Opened by IP address or a .local name: allowed
+      for (const host of [`127.0.0.1:${port}`, `ambiently.local:${port}`, 'raspberrypi']) {
+        const res = await requestWithHost(baseUrl, 'GET', '/api/homelab', host);
+        assert.equal(res.json.lanAllowed, true, host);
+        assert.equal(res.json.lanBlockedByHost, undefined, host);
+      }
+
+      // A name on AMBIENTLY_ALLOWED_HOSTS is trusted; other names never reach the functions
+      process.env.AMBIENTLY_ALLOWED_HOSTS = 'dashboard.example.com';
+      const listed = await requestWithHost(baseUrl, 'GET', '/api/homelab', `dashboard.example.com:${port}`);
+      assert.equal(listed.json.lanAllowed, true);
+      const unlisted = await requestWithHost(baseUrl, 'GET', '/api/homelab', rebound);
+      assert.equal(unlisted.status, 403);
+      delete process.env.AMBIENTLY_ALLOWED_HOSTS;
+
+      // With the setting off, the old message stays
+      delete process.env.AMBIENTLY_ALLOW_PRIVATE_FEEDS;
+      const off = await requestWithHost(baseUrl, 'GET', '/api/homelab', `127.0.0.1:${port}`);
+      assert.equal(off.json.lanAllowed, false);
+      assert.equal(off.json.lanBlockedByHost, undefined);
+    } finally {
+      delete process.env.AMBIENTLY_ALLOW_PRIVATE_FEEDS;
+      delete process.env.AMBIENTLY_ALLOWED_HOSTS;
+    }
   });
 });
