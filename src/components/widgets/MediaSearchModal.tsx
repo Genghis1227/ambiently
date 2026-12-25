@@ -9,10 +9,13 @@ import {
   Link,
   Upload,
   Loader2,
+  ChevronDown,
 } from 'lucide-react';
 import {
-  searchGiphy,
-  searchWikimediaImages,
+  mergeUniqueMediaResults,
+  searchGiphyPage,
+  searchWikimediaImagesPage,
+  type MediaSearchPage,
   type MediaSearchResult,
 } from '../../services/mediaSearch';
 import type { ImageWidgetConfig } from '../../types/dashboard';
@@ -33,6 +36,8 @@ interface MediaSearchModalProps {
 
 type MediaTab = 'gifs' | 'stickers' | 'images' | 'custom';
 
+const MEDIA_SEARCH_PAGE_SIZE = 24;
+
 export const MediaSearchModal: React.FC<MediaSearchModalProps> = ({
   isOpen,
   onClose,
@@ -43,11 +48,23 @@ export const MediaSearchModal: React.FC<MediaSearchModalProps> = ({
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<MediaSearchResult[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [nextOffset, setNextOffset] = useState(0);
+  const [loadMoreError, setLoadMoreError] = useState('');
   const [customUrl, setCustomUrl] = useState(initialUrl);
   const [uploadError, setUploadError] = useState('');
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loadMoreControllerRef = useRef<AbortController | null>(null);
+  const searchEpochRef = useRef(0);
+  const resultsRef = useRef<MediaSearchResult[]>([]);
+
+  useEffect(() => {
+    resultsRef.current = results;
+  }, [results]);
 
   useEffect(() => {
     if (isOpen) {
@@ -66,34 +83,55 @@ export const MediaSearchModal: React.FC<MediaSearchModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  // Load results when tab or query changes (debounced + abortable so grid stays rock-steady)
+  // Load first page of results when tab or query changes (debounced + abortable)
   useEffect(() => {
-    if (!isOpen) return;
-    if (activeTab === 'custom') return;
+    searchEpochRef.current += 1;
+    const requestEpoch = searchEpochRef.current;
+
+    if (loadMoreControllerRef.current) {
+      loadMoreControllerRef.current.abort();
+      loadMoreControllerRef.current = null;
+    }
+
+    if (!isOpen || activeTab === 'custom') {
+      return;
+    }
 
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     const controller = new AbortController();
 
     debounceTimerRef.current = setTimeout(async () => {
       setLoading(true);
+      setLoadingMore(false);
+      setLoadMoreError('');
       try {
-        let data: MediaSearchResult[] = [];
+        let page: MediaSearchPage;
         if (activeTab === 'gifs') {
-          data = await searchGiphy(query, 'gifs', 24, controller.signal);
+          page = await searchGiphyPage(query, 'gifs', MEDIA_SEARCH_PAGE_SIZE, 0, controller.signal);
         } else if (activeTab === 'stickers') {
-          data = await searchGiphy(query, 'stickers', 24, controller.signal);
-        } else if (activeTab === 'images') {
-          data = await searchWikimediaImages(query || 'landscape', 24, controller.signal);
+          page = await searchGiphyPage(query, 'stickers', MEDIA_SEARCH_PAGE_SIZE, 0, controller.signal);
+        } else {
+          page = await searchWikimediaImagesPage(
+            query || 'landscape',
+            MEDIA_SEARCH_PAGE_SIZE,
+            0,
+            controller.signal
+          );
         }
-        if (!controller.signal.aborted) {
-          setResults(data);
+        if (!controller.signal.aborted && searchEpochRef.current === requestEpoch) {
+          setResults(page.items);
+          setHasMore(page.hasMore);
+          setNextOffset(page.nextOffset);
+          if (scrollContainerRef.current) {
+            scrollContainerRef.current.scrollTop = 0;
+          }
         }
       } catch (err) {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && searchEpochRef.current === requestEpoch) {
           console.error('Error fetching media:', err);
         }
       } finally {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && searchEpochRef.current === requestEpoch) {
           setLoading(false);
         }
       }
@@ -106,6 +144,91 @@ export const MediaSearchModal: React.FC<MediaSearchModalProps> = ({
   }, [isOpen, activeTab, query]);
 
   if (!isOpen) return null;
+
+  const handleLoadMore = async () => {
+    if (loading || loadingMore || !hasMore || activeTab === 'custom') return;
+
+    const requestEpoch = searchEpochRef.current;
+    if (loadMoreControllerRef.current) {
+      loadMoreControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    loadMoreControllerRef.current = controller;
+
+    setLoadingMore(true);
+    setLoadMoreError('');
+
+    try {
+      const baseResults = resultsRef.current;
+      let cursorOffset = nextOffset;
+      let merged = baseResults;
+      let moreAvailable: boolean = hasMore;
+
+      // Advance up to 2 pages if a live trending feed shifted and returned only already-visible items
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let page: MediaSearchPage;
+        if (activeTab === 'gifs') {
+          page = await searchGiphyPage(
+            query,
+            'gifs',
+            MEDIA_SEARCH_PAGE_SIZE,
+            cursorOffset,
+            controller.signal
+          );
+        } else if (activeTab === 'stickers') {
+          page = await searchGiphyPage(
+            query,
+            'stickers',
+            MEDIA_SEARCH_PAGE_SIZE,
+            cursorOffset,
+            controller.signal
+          );
+        } else {
+          page = await searchWikimediaImagesPage(
+            query || 'landscape',
+            MEDIA_SEARCH_PAGE_SIZE,
+            cursorOffset,
+            controller.signal
+          );
+        }
+
+        if (controller.signal.aborted || searchEpochRef.current !== requestEpoch) {
+          return;
+        }
+
+        if (page.error) {
+          setLoadMoreError('Could not load more results. Please try again.');
+          return;
+        }
+
+        merged = mergeUniqueMediaResults(merged, page.items);
+        cursorOffset = page.nextOffset;
+        moreAvailable = page.hasMore;
+
+        if (merged.length > baseResults.length || !moreAvailable) {
+          break;
+        }
+      }
+
+      if (!controller.signal.aborted && searchEpochRef.current === requestEpoch) {
+        setResults(merged);
+        setHasMore(moreAvailable);
+        setNextOffset(cursorOffset);
+      }
+    } catch (err) {
+      if (!controller.signal.aborted && searchEpochRef.current === requestEpoch) {
+        console.error('Error loading more media:', err);
+        setLoadMoreError('Could not load more results. Please try again.');
+      }
+    } finally {
+      if (loadMoreControllerRef.current === controller) {
+        loadMoreControllerRef.current = null;
+        setLoadingMore(false);
+      } else if (loadMoreControllerRef.current === null) {
+        setLoadingMore(false);
+      }
+    }
+  };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -182,6 +305,11 @@ export const MediaSearchModal: React.FC<MediaSearchModalProps> = ({
               onClick={() => {
                 if (tab.id !== activeTab) {
                   setResults([]);
+                  setLoading(false);
+                  setLoadingMore(false);
+                  setHasMore(false);
+                  setNextOffset(0);
+                  setLoadMoreError('');
                   setUploadError('');
                 }
                 setActiveTab(tab.id);
@@ -208,7 +336,10 @@ export const MediaSearchModal: React.FC<MediaSearchModalProps> = ({
                 type="text"
                 autoFocus
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setLoadMoreError('');
+                }}
                 placeholder={
                   activeTab === 'stickers'
                     ? 'Search transparent stickers (e.g., cat, party, coffee)...'
@@ -225,7 +356,10 @@ export const MediaSearchModal: React.FC<MediaSearchModalProps> = ({
                 {query && (
                   <button
                     type="button"
-                    onClick={() => setQuery('')}
+                    onClick={() => {
+                      setQuery('');
+                      setLoadMoreError('');
+                    }}
                     className="text-gray-500 hover:text-gray-300 p-0.5 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -242,7 +376,7 @@ export const MediaSearchModal: React.FC<MediaSearchModalProps> = ({
         )}
 
         {/* Content Area */}
-        <div className="flex-1 overflow-y-auto p-4 min-h-[320px]">
+        <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-4 min-h-[320px]">
           {activeTab === 'custom' ? (
             /* Custom URL & Local File Upload Tab */
             <div className="space-y-6 max-w-md mx-auto py-4">
@@ -330,46 +464,93 @@ export const MediaSearchModal: React.FC<MediaSearchModalProps> = ({
             </div>
           ) : (
             /* Masonry-Style Responsive Grid */
-            <div
-              className={`grid grid-cols-3 sm:grid-cols-4 gap-2.5 transition-opacity ${
-                loading ? 'opacity-55 pointer-events-none' : 'opacity-100'
-              }`}
-            >
-              {results.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    onSelect(item.url, item.title, {
-                      mp4Url: item.mp4Url,
-                      mediaSource: item.source,
-                    });
-                    onClose();
-                  }}
-                  title={item.title}
-                  className={`group relative rounded-xl overflow-hidden border border-gray-800 hover:border-blue-500 hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer bg-gray-950/70 aspect-square flex items-center justify-center shadow-sm ${
-                    activeTab === 'stickers'
-                      ? 'bg-[linear-gradient(45deg,#1f2937_25%,transparent_25%),linear-gradient(-45deg,#1f2937_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#1f2937_75%),linear-gradient(-45deg,transparent_75%,#1f2937_75%)] bg-[size:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0]'
-                      : ''
-                  }`}
-                >
-                  <img
-                    src={item.previewUrl}
-                    alt={item.title}
-                    loading="lazy"
-                    decoding="async"
-                    className={`w-full h-full ${
-                      activeTab === 'stickers' ? 'object-contain p-2' : 'object-cover'
+            <>
+              <div
+                className={`grid grid-cols-3 sm:grid-cols-4 gap-2.5 transition-opacity ${
+                  loading ? 'opacity-55 pointer-events-none' : 'opacity-100'
+                }`}
+              >
+                {results.map((item) => (
+                  <button
+                    key={`${item.source}-${item.id}`}
+                    type="button"
+                    onClick={() => {
+                      onSelect(item.url, item.title, {
+                        mp4Url: item.mp4Url,
+                        mediaSource: item.source,
+                      });
+                      onClose();
+                    }}
+                    title={item.title}
+                    className={`group relative rounded-xl overflow-hidden border border-gray-800 hover:border-blue-500 hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer bg-gray-950/70 aspect-square flex items-center justify-center shadow-sm ${
+                      activeTab === 'stickers'
+                        ? 'bg-[linear-gradient(45deg,#1f2937_25%,transparent_25%),linear-gradient(-45deg,#1f2937_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#1f2937_75%),linear-gradient(-45deg,transparent_75%,#1f2937_75%)] bg-[size:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0]'
+                        : ''
                     }`}
-                  />
-                  <div className="absolute inset-0 bg-blue-950/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center p-2 text-center backdrop-blur-xs">
-                    <span className="text-[10px] font-bold text-white line-clamp-2">
-                      Select
+                  >
+                    <img
+                      src={item.previewUrl}
+                      alt={item.title}
+                      loading="lazy"
+                      decoding="async"
+                      className={`w-full h-full ${
+                        activeTab === 'stickers' ? 'object-contain p-2' : 'object-cover'
+                      }`}
+                    />
+                    <div className="absolute inset-0 bg-blue-950/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center p-2 text-center backdrop-blur-xs">
+                      <span className="text-[10px] font-bold text-white line-clamp-2">
+                        Select
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {/* Load More pagination footer */}
+              {!loading && (
+                <div className="mt-5 mb-1 flex flex-col items-center justify-center gap-2">
+                  {loadMoreError && (
+                    <p className="text-[11px] text-amber-400 font-medium">{loadMoreError}</p>
+                  )}
+                  {hasMore ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleLoadMore}
+                        disabled={loadingMore}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gray-800 hover:bg-gray-700 border border-gray-700 hover:border-blue-500/60 disabled:opacity-50 text-xs font-semibold text-white transition-all cursor-pointer shadow-sm"
+                      >
+                        {loadingMore ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 text-blue-400 animate-spin" />
+                            <span>Loading more...</span>
+                          </>
+                        ) : (
+                          <>
+                            <ChevronDown className="w-4 h-4 text-blue-400" />
+                            <span>
+                              Load More{' '}
+                              {activeTab === 'stickers'
+                                ? 'Stickers'
+                                : activeTab === 'images'
+                                ? 'Photos'
+                                : 'GIFs'}
+                            </span>
+                          </>
+                        )}
+                      </button>
+                      <span className="text-[10px] text-gray-500">
+                        Showing {results.length} results
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-[11px] text-gray-500">
+                      Showing all {results.length} results
                     </span>
-                  </div>
-                </button>
-              ))}
-            </div>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
 

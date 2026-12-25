@@ -11,6 +11,15 @@ export { APP_VERSION };
 
 export const RELEASES: ReleaseEntry[] = [
   {
+    version: "v0.8.20",
+    date: "December 25, 2026",
+    title: "Media Search Load More Pagination",
+    highlights: [
+      "Paginated Image, Sticker & GIF Browsing: Added a Load More button at the bottom of MediaSearchModal across GIPHY GIFs, Stickers, and Wikimedia Commons Photos & Art so you can browse additional pages of results for any search query or trending feed.",
+      "Smarter Wikimedia & Feed Merging: Preserved Wikimedia relevance ordering, automatically stepped past batches containing only non-raster files (SVG/PDF/TIFF), deduplicated overlapping results when live feeds shift, and guarded Load More fetches against stale tab or query changes.",
+    ],
+  },
+  {
     version: "v0.8.19",
     date: "December 7, 2026",
     title: "Phase 3 Security Architecture: Turnstile, POST Secret Feeds & 6-Digit Parent PIN",

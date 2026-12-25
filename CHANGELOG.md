@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.8.20] - 2026-12-25
+
+### Added
+- **Media Search Load More Pagination (`src/services/mediaSearch.ts`, `src/components/widgets/MediaSearchModal.tsx`, `tests/mediaSearchPagination.test.ts`):** Added offset-based **Load More** pagination across GIPHY GIFs, GIPHY Stickers, and Wikimedia Commons Photos & Art with duplicate-safe page merging, Wikimedia relevance sorting (`page.index`) and automatic continuation over non-raster batches, result counters, inline retry handling on transient errors, and abort/epoch guards on tab switches or query updates.
+
 ## [0.8.19] - 2026-12-07
 
 ### Security
