@@ -295,7 +295,7 @@ describe('Phase 2 Client Security & Supabase SQL Hardening', () => {
       // board_usage defense-in-depth authorization guard
       assert.match(
         sql,
-        /function\s+private\.board_usage\([\s\S]*?current_user\s*=\s*'authenticated'[\s\S]*?not\s+private\.can_read_dashboard\(target\)[\s\S]*?raise\s+exception/i,
+        /function\s+private\.board_usage\([\s\S]*?(?:current_user|session_user)\s*=\s*'authenticated'[\s\S]*?not\s+private\.can_read_dashboard\(target\)[\s\S]*?raise\s+exception/i,
         `${label} must guard private.board_usage(target) with can_read_dashboard(target)`
       );
     }

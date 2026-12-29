@@ -428,7 +428,11 @@ function extractJsonLdEntities(
       inspectNode(parsed);
     } catch {
       // Some sites concatenate or append trailing semicolons inside ld+json tags
-      const trimmedSemi = rawBlock.replace(/;+\s*$/, '');
+      let semiEnd = rawBlock.length;
+      while (semiEnd > 0 && /\s/.test(rawBlock[semiEnd - 1])) semiEnd -= 1;
+      const afterSpace = semiEnd;
+      while (semiEnd > 0 && rawBlock[semiEnd - 1] === ';') semiEnd -= 1;
+      const trimmedSemi = semiEnd < afterSpace ? rawBlock.slice(0, semiEnd) : rawBlock;
       try {
         const parsed = JSON.parse(trimmedSemi);
         inspectNode(parsed);

@@ -31,6 +31,14 @@ import {
   resolvePortraitSpawnDimensions,
   type DisplayOrientation,
 } from '../utils/displayOrientation';
+import { sanitizeCalendarEventsSnapshot } from '../utils/calendarEventsEngine';
+import {
+  sanitizeChoreEngineSnapshot,
+  sanitizeHouseholdProfilesSnapshot,
+  sanitizeKanbanEngineSnapshot,
+  sanitizeMealPlannerSnapshot,
+  sanitizeRoutinesSnapshot,
+} from '../utils/snapshotSanitize';
 import { getDefaultWidgetStickerMode, isStickerCapableWidget } from '../utils/widgetStickerMode';
 import type { PhotoTargetSyncMeta, PlexPhotoSyncConfig } from '../utils/photoSyncPolicy';
 import { filterDeadSessionBlobPhotos, type PhotoItem } from '../services/photos';
@@ -73,27 +81,20 @@ import {
 } from '../utils/homelabVault';
 import { parseVaultMediaKey } from '../utils/localMediaVault';
 import { useChoreStore, registerChorePersistListener } from './choreStore';
-import type { ChoreEngineSnapshot } from '../types/chores';
 import { useProfileStore, registerProfileSyncListener } from '../stores/useProfileStore';
-import type { HouseholdProfile } from '../types/profiles';
 import { useMealStore, registerMealPersistListener } from '../stores/useMealStore';
-import type { MealPlannerSnapshot } from '../types/meals';
 import {
   useKanbanStore,
   registerKanbanPersistListener,
   registerKanbanRowSyncListener,
 } from '../stores/useKanbanStore';
-import type { KanbanEngineSnapshot } from '../types/kanban';
 import { useRoutinesStore, registerRoutinesPersistListener } from '../stores/useRoutinesStore';
-import { ROUTINES_CLOUD_ROW_ID, type RoutinesSnapshot } from '../types/phase2Widgets';
+import { ROUTINES_CLOUD_ROW_ID } from '../types/phase2Widgets';
 import {
   useCalendarEventsStore,
   registerCalendarEventsPersistListener,
 } from '../stores/useCalendarEventsStore';
-import {
-  CALENDAR_EVENTS_CLOUD_ROW_ID,
-  type CalendarEventsSnapshot,
-} from '../types/calendarEvents';
+import { CALENDAR_EVENTS_CLOUD_ROW_ID } from '../types/calendarEvents';
 
 const CHORE_ENGINE_CLOUD_ROW_ID = '__ambiently_chore_engine__';
 const HOUSEHOLD_PROFILES_CLOUD_ROW_ID = '__ambiently_household_profiles__';
@@ -1939,10 +1940,15 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
         !incomingWidget.deleted_at &&
         Array.isArray(incomingWidget.config?.profiles)
       ) {
-        useProfileStore
-          .getState()
-          .applyRemoteProfiles(incomingWidget.config.profiles as HouseholdProfile[])
-          .catch(() => {});
+        const sanitizedProfiles = sanitizeHouseholdProfilesSnapshot(
+          incomingWidget.config.profiles
+        );
+        if (sanitizedProfiles) {
+          useProfileStore
+            .getState()
+            .applyRemoteProfiles(sanitizedProfiles)
+            .catch(() => {});
+        }
       }
       return;
     }
@@ -1953,10 +1959,13 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
         !incomingWidget.deleted_at &&
         incomingWidget.config?.id === 'household_chores'
       ) {
-        useChoreStore
-          .getState()
-          .applyRemoteSnapshot(incomingWidget.config as ChoreEngineSnapshot)
-          .catch(() => {});
+        const sanitizedChores = sanitizeChoreEngineSnapshot(incomingWidget.config);
+        if (sanitizedChores) {
+          useChoreStore
+            .getState()
+            .applyRemoteSnapshot(sanitizedChores)
+            .catch(() => {});
+        }
       }
       return;
     }
@@ -1967,10 +1976,13 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
         !incomingWidget.deleted_at &&
         incomingWidget.config?.id === 'household_meals'
       ) {
-        useMealStore
-          .getState()
-          .applyRemoteMealSnapshot(incomingWidget.config as MealPlannerSnapshot)
-          .catch(() => {});
+        const sanitizedMeals = sanitizeMealPlannerSnapshot(incomingWidget.config);
+        if (sanitizedMeals) {
+          useMealStore
+            .getState()
+            .applyRemoteMealSnapshot(sanitizedMeals)
+            .catch(() => {});
+        }
       }
       return;
     }
@@ -1981,10 +1993,13 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
         !incomingWidget.deleted_at &&
         incomingWidget.config?.id === 'household_kanban'
       ) {
-        useKanbanStore
-          .getState()
-          .applyRemoteKanbanSnapshot(incomingWidget.config as KanbanEngineSnapshot)
-          .catch(() => {});
+        const sanitizedKanban = sanitizeKanbanEngineSnapshot(incomingWidget.config);
+        if (sanitizedKanban) {
+          useKanbanStore
+            .getState()
+            .applyRemoteKanbanSnapshot(sanitizedKanban)
+            .catch(() => {});
+        }
       }
       return;
     }
@@ -1995,10 +2010,13 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
         !incomingWidget.deleted_at &&
         incomingWidget.config?.id === 'household_routines'
       ) {
-        useRoutinesStore
-          .getState()
-          .applyRemoteRoutinesSnapshot(incomingWidget.config as RoutinesSnapshot)
-          .catch(() => {});
+        const sanitizedRoutines = sanitizeRoutinesSnapshot(incomingWidget.config);
+        if (sanitizedRoutines) {
+          useRoutinesStore
+            .getState()
+            .applyRemoteRoutinesSnapshot(sanitizedRoutines)
+            .catch(() => {});
+        }
       }
       return;
     }
@@ -2009,9 +2027,10 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
         !incomingWidget.deleted_at &&
         incomingWidget.config?.id === 'household_calendar_events'
       ) {
+        const sanitizedCalendarEvents = sanitizeCalendarEventsSnapshot(incomingWidget.config);
         useCalendarEventsStore
           .getState()
-          .applyRemoteCalendarEventsSnapshot(incomingWidget.config as CalendarEventsSnapshot)
+          .applyRemoteCalendarEventsSnapshot(sanitizedCalendarEvents)
           .catch(() => {});
       }
       return;

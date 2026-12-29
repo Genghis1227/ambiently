@@ -11,6 +11,16 @@ export { APP_VERSION };
 
 export const RELEASES: ReleaseEntry[] = [
   {
+    version: "v0.8.21",
+    date: "December 29, 2026",
+    title: "Wave 1 & 2 Comprehensive Security Audit Hardening",
+    highlights: [
+      "Edge API, ReDoS & IPv6 Hardening: Eliminated quadratic regex backtracking in /api/metadata, /api/reader, and homelab origin parsing, upgraded non-canonical IPv4-mapped IPv6 blocking in server/addressGuard.ts, and decoupled shared /api/ical in-flight requests from single-caller disconnects so dropped sockets never poison coalesced fetches or cooldown caches.",
+      "Parent PIN Guard, Realtime Sanitization & Dependency Fixes: Closed the settingsPinOptOut bypass by requiring current Parent PIN verification before sensitive Settings actions when Settings opened unlocked, applied full snapshot and Plex-token sanitization to live Supabase Realtime widget/tab events, and applied npm audit fix across dompurify, fast-xml-parser, css-what, vite, and cross-spawn.",
+      "Supabase Membership Binding & Migration Audit Parity: Bound dashboard_members.user_id to auth.uid() on acceptance (with strict user_id matching in private.is_me), restored the can_read_dashboard authorization guard across all older board_usage migrations, and expanded supabase/security-check.sql with column-privilege and trigger checks.",
+    ],
+  },
+  {
     version: "v0.8.20",
     date: "December 25, 2026",
     title: "Media Search Load More Pagination",

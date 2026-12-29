@@ -37,16 +37,27 @@ create table if not exists public.dashboard_members (
 
 alter table public.dashboard_members add column if not exists accepted_at timestamp with time zone;
 
--- Emails are stored lowercase, once per board, so they compare exactly
-update public.dashboard_members set email = lower(trim(email)) where email <> lower(trim(email));
+-- Emails are stored lowercase and trimmed, once per board, so they compare exactly
+update public.dashboard_members set email = lower(trim(email)) where email is not null and email <> lower(trim(email));
 delete from public.dashboard_members
   where email is null
+     or trim(email) = ''
      or role not in ('editor', 'viewer')
      or (user_id is not null and user_id::text = dashboard_id);
 delete from public.dashboard_members a using public.dashboard_members b
   where a.dashboard_id = b.dashboard_id
   and a.email = b.email
   and (a.created_at, a.id) > (b.created_at, b.id);
+
+-- Backfill user_id for legacy accepted memberships so account deletion cascades cleanly
+update public.dashboard_members m
+set user_id = u.id
+from auth.users u
+where m.user_id is null
+  and m.accepted_at is not null
+  and u.email_confirmed_at is not null
+  and lower(u.email) = m.email
+  and u.id::text <> m.dashboard_id;
 
 create unique index if not exists dashboard_members_board_email_key on public.dashboard_members (dashboard_id, email);
 create index if not exists dashboard_members_email_idx on public.dashboard_members (email);
@@ -61,7 +72,7 @@ alter table public.dashboard_members add constraint dashboard_members_identity_c
   );
 alter table public.dashboard_members drop constraint if exists dashboard_members_email_lowercase;
 alter table public.dashboard_members add constraint dashboard_members_email_lowercase
-  check (email = lower(email));
+  check (email = lower(trim(email)) and email <> '');
 
 -- 3. Tabs Table
 create table if not exists public.tabs (
@@ -187,11 +198,39 @@ language sql stable security definer set search_path = '' as $$
   where u.id = auth.uid() and u.email_confirmed_at is not null
 $$;
 
+-- Once an invited member accepts, user_id is bound to their auth.users id and matching uses user_id
+-- strictly so recycled emails or email changes can never silently inherit board access.
 create or replace function private.is_me(member_user_id uuid, member_email text) returns boolean
 language sql stable security definer set search_path = '' as $$
-  select coalesce(member_user_id = auth.uid(), false)
-    or coalesce(member_email = private.current_email(), false)
+  select case
+    when member_user_id is not null then member_user_id = auth.uid()
+    else coalesce(member_email = private.current_email(), false)
+  end
 $$;
+
+-- Binds dashboard_members.user_id to auth.uid() and stamps accepted_at server-side on first acceptance,
+-- preventing accepted rows from staying orphaned on email or being reverted to pending.
+create or replace function private.bind_member_on_accept() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if pg_catalog.current_setting('role', true) is distinct from 'authenticated'
+     and session_user is distinct from 'authenticated' then
+    return new;
+  end if;
+  if old.accepted_at is not null or new.accepted_at is null then
+    raise exception 'Invitations can only be accepted once' using errcode = '42501';
+  end if;
+  if auth.uid() is null then
+    raise exception 'Authentication required to accept invitation' using errcode = '42501';
+  end if;
+  new.accepted_at := timezone('utc'::text, now());
+  new.user_id := auth.uid();
+  return new;
+end $$;
+
+drop trigger if exists bind_member_on_accept on public.dashboard_members;
+create trigger bind_member_on_accept before update on public.dashboard_members
+  for each row execute function private.bind_member_on_accept();
 
 create or replace function private.dashboard_owner(target text) returns uuid
 language sql stable security definer set search_path = '' as $$
@@ -309,8 +348,8 @@ create policy "Members view own membership" on public.dashboard_members
 
 create policy "Members accept invitations" on public.dashboard_members
   for update to authenticated
-  using (not private.owns_dashboard(dashboard_id) and private.is_me(user_id, email))
-  with check (not private.owns_dashboard(dashboard_id) and private.is_me(user_id, email));
+  using (not private.owns_dashboard(dashboard_id) and private.is_me(user_id, email) and accepted_at is null)
+  with check (not private.owns_dashboard(dashboard_id) and private.is_me(user_id, email) and accepted_at is not null);
 
 create policy "Members leave boards" on public.dashboard_members
   for delete to authenticated
@@ -368,7 +407,7 @@ language plpgsql stable security definer set search_path = '' as $$
 declare
   pending_count bigint;
 begin
-  if (current_user = 'authenticated' or pg_catalog.current_setting('role', true) = 'authenticated')
+  if (session_user = 'authenticated' or pg_catalog.current_setting('role', true) = 'authenticated')
      and pg_catalog.pg_trigger_depth() = 0 then
     raise exception 'Not authorized to inspect invitation counts' using errcode = '42501';
   end if;
@@ -399,7 +438,7 @@ declare
   t text;
   part bigint;
 begin
-  if (current_user = 'authenticated' or pg_catalog.current_setting('role', true) = 'authenticated')
+  if (session_user = 'authenticated' or pg_catalog.current_setting('role', true) = 'authenticated')
      and not private.can_read_dashboard(target) then
     raise exception 'Not authorized to inspect board usage' using errcode = '42501';
   end if;
@@ -478,6 +517,11 @@ begin
     end loop;
   end if;
 
+  -- Accepting an invitation binds user_id and accepted_at (+24 bytes); never block acceptance on legacy over-quota boards
+  if tg_table_name = 'dashboard_members' and tg_op = 'UPDATE' then
+    return null;
+  end if;
+
   -- 2. The boards this statement made bigger. Every write is checked, however small: many small writes
   -- fill a board as surely as one big one. An update counts only if it grew the board. New values
   -- arrive uncompressed, so the new size is read from the table as stored, like the old size. Sizes
@@ -516,6 +560,7 @@ begin
   return null;
 end $$;
 
+revoke all on function private.bind_member_on_accept() from public, anon, authenticated;
 revoke all on function private.board_limit_bytes() from public, anon;
 revoke all on function private.board_limit_members() from public, anon;
 revoke all on function private.recipient_pending_invite_limit() from public, anon;

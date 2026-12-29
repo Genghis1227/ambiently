@@ -35,7 +35,9 @@ export function parseSrcsetUrls(srcset: string): string[] {
     while (i < n && !/[\t\n\f\r ]/.test(srcset[i])) i += 1;
     let urlToken = srcset.slice(start, i);
     if (urlToken.endsWith(',')) {
-      urlToken = urlToken.replace(/,+$/, '');
+      let tokenEnd = urlToken.length;
+      while (tokenEnd > 0 && urlToken[tokenEnd - 1] === ',') tokenEnd -= 1;
+      urlToken = urlToken.slice(0, tokenEnd);
       if (urlToken) urls.push(urlToken);
       continue;
     }

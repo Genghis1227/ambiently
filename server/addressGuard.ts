@@ -41,14 +41,56 @@ for (const [range, bits] of [['10.0.0.0', 8], ['100.64.0.0', 10], ['172.16.0.0',
 homeNetwork.addSubnet('fc00::', 7, 'ipv6');
 homeNetwork.addSubnet('fec0::', 10, 'ipv6');
 
-/** The IPv4 address inside an IPv4-mapped IPv6 address (::ffff:127.0.0.1 or ::ffff:7f00:1), if it is one. */
+/** Parses any valid IPv6 literal (compressed, expanded, or mixed IPv4-tail) into eight 16-bit groups. */
+function parseIpv6Groups(address: string): number[] | null {
+  if (net.isIP(address) !== 6) return null;
+  let normalized = address.toLowerCase();
+  const zoneIdx = normalized.indexOf('%');
+  if (zoneIdx !== -1) normalized = normalized.slice(0, zoneIdx);
+
+  // Convert trailing dotted-quad IPv4 (e.g. ::ffff:127.0.0.1 or 0::ffff:127.0.0.1) to two 16-bit hex groups
+  const lastColon = normalized.lastIndexOf(':');
+  if (lastColon !== -1 && normalized.includes('.')) {
+    const v4Part = normalized.slice(lastColon + 1);
+    if (net.isIP(v4Part) !== 4) return null;
+    const octets = v4Part.split('.').map((part) => Number(part));
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    normalized = `${normalized.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const halves = normalized.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
+
+  const groups = [...left, ...Array<string>(missing).fill('0'), ...right];
+  if (groups.length !== 8) return null;
+
+  const out: number[] = [];
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    out.push(parseInt(g, 16));
+  }
+  return out;
+}
+
+/** The IPv4 address inside any IPv4-mapped IPv6 address (canonical or non-canonical ::ffff:0:0/96), if it is one. */
 function mappedIpv4(address: string): string | null {
-  const dotted = address.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i);
-  if (dotted) return dotted[1];
-  const hex = address.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-  if (hex) {
-    const hi = parseInt(hex[1], 16);
-    const lo = parseInt(hex[2], 16);
+  const groups = parseIpv6Groups(address);
+  if (!groups) return null;
+  if (
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0xffff
+  ) {
+    const hi = groups[6];
+    const lo = groups[7];
     return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
   }
   return null;

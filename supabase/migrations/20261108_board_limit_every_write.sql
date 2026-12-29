@@ -29,6 +29,10 @@ declare
   t text;
   part bigint;
 begin
+  if (session_user = 'authenticated' or pg_catalog.current_setting('role', true) = 'authenticated')
+     and not private.can_read_dashboard(target) then
+    raise exception 'Not authorized to inspect board usage' using errcode = '42501';
+  end if;
   bytes := 0;
   foreach t in array array['dashboards', 'dashboard_members', 'tabs', 'widgets', 'notes'] loop
     execute format('select sum(%s) from public.%I r where r.%I = $1',
