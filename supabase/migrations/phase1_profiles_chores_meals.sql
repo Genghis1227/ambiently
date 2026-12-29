@@ -358,6 +358,10 @@ declare
   t text;
   part bigint;
 begin
+  if (session_user = 'authenticated' or pg_catalog.current_setting('role', true) = 'authenticated')
+     and not private.can_read_dashboard(target) then
+    raise exception 'Not authorized to inspect board usage' using errcode = '42501';
+  end if;
   bytes := 0;
   -- Every table that holds board data. schema.sql, phase1_profiles_chores_meals.sql,
   -- kanban_boards_and_cards.sql and 20261117_board_limit_counts_every_table.sql all define this

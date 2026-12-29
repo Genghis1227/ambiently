@@ -558,7 +558,8 @@ function attachRealtimeChannel(
         if (!raw || !raw.id) return;
         if (raw.dashboard_id && raw.dashboard_id !== boardId) return;
 
-        const widget: DashboardWidget = {
+        const rawConfig = stripPlexTokens(raw.config || {});
+        const baseWidget: DashboardWidget = {
           id: raw.id,
           tabId: raw.tab_id,
           type: raw.type,
@@ -567,13 +568,17 @@ function attachRealtimeChannel(
           freeformPos: raw.freeform_pos || {},
           config:
             raw.type === 'wifi_qr'
-              ? stripWifiCredentialsFromConfig(raw.config || {})
+              ? stripWifiCredentialsFromConfig(rawConfig)
               : raw.type === 'homelab' || raw.type === 'now_playing'
-                ? stripHomelabCredentialsFromConfig(raw.config || {})
-                : (raw.config || {}),
+                ? stripHomelabCredentialsFromConfig(rawConfig)
+                : rawConfig,
           updated_at: raw.updated_at || new Date().toISOString(),
           deleted_at: raw.deleted_at,
         };
+        const widget: DashboardWidget =
+          baseWidget.type === 'photo_frame'
+            ? sanitizeRestoredPhotoWidget(baseWidget).widget
+            : baseWidget;
 
         widgetHandler(widget, eventType);
       }
@@ -601,7 +606,10 @@ function attachRealtimeChannel(
           layoutMode: raw.layout_mode,
           autoRotateDurationSec: raw.auto_rotate_duration_sec,
           backgroundTheme: raw.background_theme,
-          customWallpaperUrl: raw.custom_wallpaper_url,
+          customWallpaperUrl:
+            typeof raw.custom_wallpaper_url === 'string'
+              ? stripPlexTokens(raw.custom_wallpaper_url)
+              : raw.custom_wallpaper_url,
           backgroundDimLevel: raw.background_dim_level,
           updated_at: raw.updated_at || new Date().toISOString(),
           deleted_at: raw.deleted_at,

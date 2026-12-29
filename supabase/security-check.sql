@@ -67,12 +67,30 @@ and grantee = 'authenticated'
 and privilege_type = 'UPDATE'
 
 union all
+select 'Members can update more than accepted_at', table_name || ': column ' || column_name
+from information_schema.column_privileges
+where table_schema = 'public'
+and table_name = 'dashboard_members'
+and grantee = 'authenticated'
+and privilege_type = 'UPDATE'
+and column_name <> 'accepted_at'
+
+union all
 select 'Owners can insert arbitrary columns into dashboard_members', table_name || ': table-wide INSERT'
 from information_schema.role_table_grants
 where table_schema = 'public'
 and table_name = 'dashboard_members'
 and grantee = 'authenticated'
 and privilege_type = 'INSERT'
+
+union all
+select 'Owners can insert arbitrary columns into dashboard_members', table_name || ': column ' || column_name
+from information_schema.column_privileges
+where table_schema = 'public'
+and table_name = 'dashboard_members'
+and grantee = 'authenticated'
+and privilege_type = 'INSERT'
+and column_name not in ('dashboard_id', 'email', 'role')
 
 union all
 select 'Function runs as its owner without a fixed search_path', n.nspname || '.' || p.proname
@@ -182,7 +200,7 @@ select 'Secret-looking value stored in settings or widget config', 'widget ' || 
 from public.widgets
 where config::text ilike '%x-plex-token=%'
    or (jsonb_typeof(config) = 'object' and (
-     config ?| array['password', 'haAccessToken', 'accessToken', 'apiToken', 'bearerToken']
+     config ?| array['password', 'ssid', 'haAccessToken', 'accessToken', 'apiToken', 'bearerToken', 'serviceHeaders']
      or (
        jsonb_typeof(config->'homeAssistant') = 'object'
        and (config->'homeAssistant') ?| array['accessToken', 'haAccessToken', 'token', 'bearerToken', 'apiToken']
@@ -229,5 +247,19 @@ where coalesce(pg_get_functiondef(to_regprocedure('private.board_usage(text)')),
 union all
 select 'check_board_limits is missing recipient pending invite cap', 'private.check_board_limits'
 where coalesce(pg_get_functiondef(to_regprocedure('private.check_board_limits()')), '') not like '%recipient_pending_invite_limit%'
+
+union all
+select 'dashboard_members is missing bind_member_on_accept trigger', 'public.dashboard_members'
+where not exists (
+  select 1
+  from pg_trigger tr
+  where tr.tgrelid = 'public.dashboard_members'::regclass
+    and tr.tgname = 'bind_member_on_accept'
+    and tr.tgenabled <> 'D'
+)
+
+union all
+select 'private.is_me does not bind accepted rows strictly to user_id', 'private.is_me'
+where coalesce(pg_get_functiondef(to_regprocedure('private.is_me(uuid,text)')), '') not like '%member_user_id is not null%'
 
 order by 1, 2;

@@ -126,6 +126,7 @@ import type { CanvasBackgroundTheme } from '../../types/dashboard';
 import { CreateCanvasModal } from '../dock/CreateCanvasModal';
 import { SupportPanel } from './SupportPanel';
 import {
+  isSensitiveSettingsActionPinRequired,
   resolveStoredPinLength,
   sanitizePinDigits,
   validatePinSetup,
@@ -155,6 +156,12 @@ interface SettingsModalProps {
   initialTab?: SettingsTabId;
   onOpenQuickStart?: () => void;
   onPreviewScreensaver?: () => void;
+  isPinVerifiedForSession?: boolean;
+  onMarkPinVerifiedForSession?: () => void;
+  onAuthorizePinAction?: (
+    onAuthorized: () => void,
+    challengePrompt?: { title?: string; subtitle?: string }
+  ) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -163,6 +170,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab = 'boards',
   onOpenQuickStart,
   onPreviewScreensaver,
+  isPinVerifiedForSession = false,
+  onMarkPinVerifiedForSession,
+  onAuthorizePinAction,
 }) => {
   const {
     settings,
@@ -372,21 +382,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const pinValidation = validatePinSetup(pinInput, pinConfirmInput, pinLengthChoice);
 
-  const handleFactoryReset = async () => {
-    setIsResetting(true);
-    try {
-      await db.delete();
-      if ('caches' in window) {
-        const cacheKeys = await caches.keys();
-        await Promise.all(cacheKeys.map((k) => caches.delete(k)));
-      }
-      localStorage.clear();
-      sessionStorage.clear();
-      window.location.href = window.location.origin + window.location.pathname;
-    } catch (err) {
-      console.error('Factory reset error:', err);
-      window.location.reload();
+  /**
+   * Requires current Parent PIN verification before executing security-sensitive actions
+   * when Settings itself was opened without a PIN (e.g., `settingsPinOptOut: true`).
+   */
+  const runWithParentPinGuard = (
+    action: () => void | Promise<void>,
+    challengePrompt: { title: string; subtitle: string }
+  ) => {
+    if (!isSensitiveSettingsActionPinRequired(settings, isPinVerifiedForSession)) {
+      void action();
+      return;
     }
+    if (!onAuthorizePinAction) return;
+    onAuthorizePinAction(() => {
+      onMarkPinVerifiedForSession?.();
+      void action();
+    }, challengePrompt);
+  };
+
+  const handleFactoryReset = () => {
+    runWithParentPinGuard(
+      async () => {
+        setIsResetting(true);
+        try {
+          await db.delete();
+          if ('caches' in window) {
+            const cacheKeys = await caches.keys();
+            await Promise.all(cacheKeys.map((k) => caches.delete(k)));
+          }
+          localStorage.clear();
+          sessionStorage.clear();
+          window.location.href = window.location.origin + window.location.pathname;
+        } catch (err) {
+          console.error('Factory reset error:', err);
+          window.location.reload();
+        }
+      },
+      {
+        title: 'Parent PIN Required',
+        subtitle: 'Enter current parent PIN to factory reset this display',
+      }
+    );
   };
 
   const handleExportBackup = () => {
@@ -410,42 +447,69 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setBackupStatus('Validating backup...');
-    const validation = await parseAndValidateBackup(file);
-    if (!validation.success || !validation.data) {
-      setBackupStatus(validation.error || 'Invalid backup file.');
+    const executeRestore = async () => {
+      setBackupStatus('Validating backup...');
+      const validation = await parseAndValidateBackup(file);
+      if (!validation.success || !validation.data) {
+        setBackupStatus(validation.error || 'Invalid backup file.');
+        return;
+      }
+      const res = await restoreBackupToDatabase(validation.data, { clearPinLock: resetPinOnRestore });
+      if (res.success) {
+        setBackupStatus('Restored! Reloading...');
+        setTimeout(() => window.location.reload(), 1000);
+      } else {
+        setBackupStatus(res.error || 'Failed to restore.');
+      }
+    };
+    if (resetPinOnRestore) {
+      runWithParentPinGuard(executeRestore, {
+        title: 'Parent PIN Required',
+        subtitle: 'Enter current parent PIN to restore backup with PIN reset enabled',
+      });
       return;
     }
-    const res = await restoreBackupToDatabase(validation.data, { clearPinLock: resetPinOnRestore });
-    if (res.success) {
-      setBackupStatus('Restored! Reloading...');
-      setTimeout(() => window.location.reload(), 1000);
-    } else {
-      setBackupStatus(res.error || 'Failed to restore.');
-    }
+    await executeRestore();
   };
 
-  const handleSavePin = async () => {
+  const handleSavePin = () => {
     if (!pinValidation.canSubmit) return;
-    await setPinLock(pinInput);
-    setIsChangingPin(false);
-    setPinSuccess(true);
-    setPinDisabledMessage('');
-    setTimeout(() => setPinSuccess(false), 2000);
-    setPinInput('');
-    setPinConfirmInput('');
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch(() => {});
-    }
+    const nextPin = pinInput;
+    runWithParentPinGuard(
+      async () => {
+        await setPinLock(nextPin);
+        setIsChangingPin(false);
+        setPinSuccess(true);
+        setPinDisabledMessage('');
+        setTimeout(() => setPinSuccess(false), 2000);
+        setPinInput('');
+        setPinConfirmInput('');
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen().catch(() => {});
+        }
+      },
+      {
+        title: 'Verify Current Parent PIN',
+        subtitle: 'Enter your current parent PIN before changing it',
+      }
+    );
   };
 
-  const handleDisablePin = async () => {
-    await setPinLock(null);
-    setIsChangingPin(false);
-    setPinInput('');
-    setPinConfirmInput('');
-    setPinDisabledMessage('Parent PIN and all kiosk restrictions disabled.');
-    setTimeout(() => setPinDisabledMessage(''), 3500);
+  const handleDisablePin = () => {
+    runWithParentPinGuard(
+      async () => {
+        await setPinLock(null);
+        setIsChangingPin(false);
+        setPinInput('');
+        setPinConfirmInput('');
+        setPinDisabledMessage('Parent PIN and all kiosk restrictions disabled.');
+        setTimeout(() => setPinDisabledMessage(''), 3500);
+      },
+      {
+        title: 'Parent PIN Required',
+        subtitle: 'Enter current parent PIN to disable kiosk restrictions',
+      }
+    );
   };
 
   const handleBindLocalFile = async () => {
@@ -510,33 +574,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const handleSignOutKeepLocal = async () => {
-    await flushPendingCloudPush();
-    await signOutSupabase();
-    setUser(null);
-    setAuthStep('email');
-    setOtpInput('');
-    setAuthMessage('Disconnected from Cloud Sync. Your board is running locally.');
-    setIsSignOutConfirmOpen(false);
+  const handleSignOutKeepLocal = () => {
+    runWithParentPinGuard(
+      async () => {
+        await flushPendingCloudPush();
+        await signOutSupabase();
+        setUser(null);
+        setAuthStep('email');
+        setOtpInput('');
+        setAuthMessage('Disconnected from Cloud Sync. Your board is running locally.');
+        setIsSignOutConfirmOpen(false);
+      },
+      {
+        title: 'Parent PIN Required',
+        subtitle: 'Enter current parent PIN to sign out of Cloud Sync',
+      }
+    );
   };
 
-  const handleSignOutAndWipe = async () => {
-    setIsResetting(true);
-    try {
-      await flushPendingCloudPush();
-      await signOutSupabase();
-      await db.delete();
-      if ('caches' in window) {
-        const cacheKeys = await caches.keys();
-        await Promise.all(cacheKeys.map((k) => caches.delete(k)));
+  const handleSignOutAndWipe = () => {
+    runWithParentPinGuard(
+      async () => {
+        setIsResetting(true);
+        try {
+          await flushPendingCloudPush();
+          await signOutSupabase();
+          await db.delete();
+          if ('caches' in window) {
+            const cacheKeys = await caches.keys();
+            await Promise.all(cacheKeys.map((k) => caches.delete(k)));
+          }
+          localStorage.clear();
+          sessionStorage.clear();
+          window.location.href = window.location.origin + window.location.pathname;
+        } catch (err) {
+          console.error('Sign out & wipe error:', err);
+          window.location.reload();
+        }
+      },
+      {
+        title: 'Parent PIN Required',
+        subtitle: 'Enter current parent PIN to sign out and wipe this display',
       }
-      localStorage.clear();
-      sessionStorage.clear();
-      window.location.href = window.location.origin + window.location.pathname;
-    } catch (err) {
-      console.error('Sign out & wipe error:', err);
-      window.location.reload();
-    }
+    );
   };
 
   const handleSyncCloud = async () => {
@@ -1994,7 +2074,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 }
                 onClick={() => {
                   if (!hasActiveParentPin) return;
-                  updateSettings({ lockCanvasEditing: !settings.lockCanvasEditing });
+                  const nextLock = !settings.lockCanvasEditing;
+                  runWithParentPinGuard(
+                    () => updateSettings({ lockCanvasEditing: nextLock }),
+                    {
+                      title: 'Parent PIN Required',
+                      subtitle: 'Enter current parent PIN to change canvas layout lock',
+                    }
+                  );
                 }}
                 className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
                   !hasActiveParentPin
@@ -2919,7 +3006,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setIsShareOpen(true)}
+                    onClick={() =>
+                      runWithParentPinGuard(
+                        () => setIsShareOpen(true),
+                        {
+                          title: 'Parent PIN Required',
+                          subtitle: 'Enter current parent PIN to manage household access',
+                        }
+                      )
+                    }
                     className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
                   >
                     <Shield className="w-3.5 h-3.5" />
@@ -3659,7 +3754,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }
                     onClick={() => {
                       if (!hasActiveParentPin) return;
-                      updateSettings({ lockCanvasEditing: !settings.lockCanvasEditing });
+                      const nextLock = !settings.lockCanvasEditing;
+                      runWithParentPinGuard(
+                        () => updateSettings({ lockCanvasEditing: nextLock }),
+                        {
+                          title: 'Parent PIN Required',
+                          subtitle: 'Enter current parent PIN to change canvas layout lock',
+                        }
+                      );
                     }}
                     className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
                       !hasActiveParentPin
@@ -3738,10 +3840,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <button
                         type="button"
                         onClick={() =>
-                          updateSettings({
-                            lockSettingsAccess: !isSettingsPinEnabled,
-                            settingsPinOptOut: isSettingsPinEnabled,
-                          })
+                          runWithParentPinGuard(
+                            () =>
+                              updateSettings({
+                                lockSettingsAccess: !isSettingsPinEnabled,
+                                settingsPinOptOut: isSettingsPinEnabled,
+                              }),
+                            {
+                              title: 'Parent PIN Required',
+                              subtitle: 'Enter current parent PIN to change Settings PIN protection',
+                            }
+                          )
                         }
                         className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
                           isSettingsPinEnabled ? 'bg-purple-600' : 'bg-gray-700'

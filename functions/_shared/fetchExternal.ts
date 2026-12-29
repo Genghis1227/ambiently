@@ -442,6 +442,15 @@ export function isPrivateOrHomeTargetUrl(url: URL): boolean {
   return isHomeNetworkName(host);
 }
 
+/** Thrown when the caller's AbortSignal cancels an in-flight external fetch (distinct from an upstream 504 timeout). */
+export class ExternalFetchAbortError extends Error {
+  readonly status = 499;
+  constructor(message = 'Request cancelled by client.') {
+    super(message);
+    this.name = 'ExternalFetchAbortError';
+  }
+}
+
 /** Fetches an address a user chose, following redirects only to addresses that pass the same check. */
 export async function fetchExternal(rawUrl: string, options: ExternalFetchOptions): Promise<ExternalFetchResult> {
   const { maxBytes, timeoutMs = 10_000, maxRedirects = 5, allowedHosts, signal: externalSignal } = options;
@@ -456,15 +465,18 @@ export async function fetchExternal(rawUrl: string, options: ExternalFetchOption
   let body = options.body;
 
   const controller = new AbortController();
+  let timedOut = false;
   const onExternalAbort = () => controller.abort();
   if (externalSignal) {
     if (externalSignal.aborted) {
-      controller.abort();
-    } else {
-      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      throw new ExternalFetchAbortError();
     }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
   }
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   try {
     for (let hop = 0; ; hop++) {
       const doFetch: GuardedFetch = (allowLanForHop ? guardedFetchPrivateAllowed : guardedFetchPublic) ?? fetch;
@@ -491,7 +503,7 @@ export async function fetchExternal(rawUrl: string, options: ExternalFetchOption
         } catch (err) {
           throw new ExternalFetchError(`Redirected to an address that isn't allowed: ${(err as Error).message}`, 502);
         }
-        allowLanForHop = allowPrivateForTarget;
+        allowLanForHop = allowPrivateForTarget && isPrivateOrHomeTargetUrl(url);
         // Like a browser, follow a redirect with a plain GET
         method = 'GET';
         body = undefined;
@@ -544,7 +556,10 @@ export async function fetchExternal(rawUrl: string, options: ExternalFetchOption
       );
     }
     if (controller.signal.aborted) {
-      throw new ExternalFetchError(`No answer within ${Math.round(timeoutMs / 1000)} seconds.`, 504);
+      if (timedOut) {
+        throw new ExternalFetchError(`No answer within ${Math.round(timeoutMs / 1000)} seconds.`, 504);
+      }
+      throw new ExternalFetchAbortError();
     }
     throw err;
   } finally {

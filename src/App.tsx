@@ -409,6 +409,7 @@ export function App() {
 
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsSessionPinVerified, setSettingsSessionPinVerified] = useState(false);
   const pendingPinCallbackRef = useRef<(() => void) | null>(null);
   const [pinChallenge, setPinChallenge] = useState<{
     action: 'open_settings' | 'open_share' | 'open_plex_pairing' | 'authorize_callback';
@@ -899,6 +900,7 @@ export function App() {
       });
       return;
     }
+    setSettingsSessionPinVerified(false);
     setIsSettingsOpen(true);
   }, [isSettingsLocked]);
 
@@ -934,6 +936,7 @@ export function App() {
     pendingPinCallbackRef.current = null;
     setPinChallenge(null);
     if (action === 'open_settings') {
+      setSettingsSessionPinVerified(true);
       setIsSettingsOpen(true);
     } else if (action === 'open_share') {
       setIsShareOpen(true);
@@ -1650,10 +1653,14 @@ export function App() {
               isOpen={isSettingsOpen}
               onClose={() => {
                 setIsSettingsOpen(false);
+                setSettingsSessionPinVerified(false);
                 lockKiosk();
                 void flushPendingCloudPush();
               }}
               onOpenQuickStart={() => setIsQuickStartOpen(true)}
+              isPinVerifiedForSession={settingsSessionPinVerified}
+              onMarkPinVerifiedForSession={() => setSettingsSessionPinVerified(true)}
+              onAuthorizePinAction={handleAuthorizePinAction}
             />
           </Suspense>
         )}
@@ -2028,11 +2035,15 @@ export function App() {
             isOpen={isSettingsOpen}
             onClose={() => {
               setIsSettingsOpen(false);
+              setSettingsSessionPinVerified(false);
               lockKiosk();
               void flushPendingCloudPush();
             }}
             onOpenQuickStart={() => setIsQuickStartOpen(true)}
             onPreviewScreensaver={handlePreviewScreensaver}
+            isPinVerifiedForSession={settingsSessionPinVerified}
+            onMarkPinVerifiedForSession={() => setSettingsSessionPinVerified(true)}
+            onAuthorizePinAction={handleAuthorizePinAction}
           />
         )}
 

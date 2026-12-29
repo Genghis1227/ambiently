@@ -3,6 +3,7 @@
 
 import ICAL from 'ical.js';
 import {
+  ExternalFetchAbortError,
   checkApiRateLimit,
   checkPublicHttpsUrl,
   externalFetchErrorResponse,
@@ -328,10 +329,35 @@ async function handleIcalRequest(
     }
   }
 
+  const awaitOutcomeWithCallerAbort = (
+    promise: Promise<{ status: number; body: string }>
+  ): Promise<{ status: number; body: string }> => {
+    const callerSignal = request.signal;
+    if (!callerSignal) return promise;
+    if (callerSignal.aborted) {
+      return Promise.resolve({ status: 499, body: JSON.stringify({ error: 'Request cancelled.' }) });
+    }
+    return new Promise((resolve, reject) => {
+      const onAbort = () =>
+        resolve({ status: 499, body: JSON.stringify({ error: 'Request cancelled.' }) });
+      callerSignal.addEventListener('abort', onAbort, { once: true });
+      promise.then(
+        (res) => {
+          callerSignal.removeEventListener('abort', onAbort);
+          resolve(res);
+        },
+        (err) => {
+          callerSignal.removeEventListener('abort', onAbort);
+          reject(err);
+        }
+      );
+    });
+  };
+
   // 3. Deduplicate concurrent upstream fetches for the same calendar URL on this worker/server
   const inFlight = inFlightServerRequests.get(cacheKeyHash);
   if (inFlight) {
-    const shared = await inFlight;
+    const shared = await awaitOutcomeWithCallerAbort(inFlight);
     return jsonNoStoreResponse(shared.body, shared.status);
   }
 
@@ -411,13 +437,14 @@ async function handleIcalRequest(
         }
       }
 
-      // Checks the address and every redirect, waits at most 15 seconds and reads at most 5 MB
+      // Checks the address and every redirect, waits at most 15 seconds and reads at most 5 MB.
+      // Intentionally decoupled from individual caller AbortSignals so a single client disconnect
+      // cannot cancel a coalesced fetch or poison the shared cooldown cache for other callers.
       const fetchRes = await fetchExternal(normalizedUrl, {
         // A home-network calendar or feed server is allowed only when the self-hosted server opts in
         allowPrivateNetwork: true,
         maxBytes: 5 * 1024 * 1024,
         timeoutMs: 15_000,
-        signal: request.signal,
         headers: conditionalHeaders,
       });
 
@@ -640,6 +667,9 @@ async function handleIcalRequest(
 
       return { status: 200, body: payload };
     } catch (err: any) {
+      if (err instanceof ExternalFetchAbortError) {
+        return { status: 499, body: JSON.stringify({ error: 'Request cancelled.' }) };
+      }
       if (isUsHolidays) {
         return await serveUsHolidaysFallback();
       }
@@ -666,7 +696,7 @@ async function handleIcalRequest(
   });
 
   inFlightServerRequests.set(cacheKeyHash, upstreamPromise);
-  const outcome = await upstreamPromise;
+  const outcome = await awaitOutcomeWithCallerAbort(upstreamPromise);
   return jsonNoStoreResponse(outcome.body, outcome.status);
 }
 

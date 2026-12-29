@@ -204,7 +204,9 @@ export function parseStrictHomelabOrigin(raw?: string): string {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
     if (parsed.username || parsed.password || parsed.search || parsed.hash) return '';
-    if (parsed.pathname.replace(/\/+$/, '') !== '') return '';
+    let pathEnd = parsed.pathname.length;
+    while (pathEnd > 0 && parsed.pathname[pathEnd - 1] === '/') pathEnd -= 1;
+    if (pathEnd !== 0) return '';
     return parsed.origin.toLowerCase();
   } catch {
     return '';

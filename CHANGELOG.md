@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.8.21] - 2026-12-29
+
+### Security
+- **ReDoS, IPv6 Address Guard & `/api/ical` Disconnect Hardening (`functions/api/metadata.ts`, `functions/api/reader.ts`, `src/utils/homelabEngine.ts`, `server/addressGuard.ts`, `functions/_shared/fetchExternal.ts`, `functions/api/ical.ts`):** Replaced quadratic trailing-repetition regexes with linear O(N) loops across `/api/metadata`, `/api/reader`, and `parseStrictHomelabOrigin`, upgraded `mappedIpv4()` to parse all canonical and non-canonical IPv4-mapped IPv6 addresses, recomputed `allowLanForHop` per redirect hop, introduced `ExternalFetchAbortError` (`499`) distinct from `504` timeouts, and decoupled shared `/api/ical` in-flight fetches from single-caller aborts so dropped connections cannot poison coalesced requests or cooldown caches.
+- **Settings PIN Bypass Fix, Realtime Snapshot Sanitization & Dependency Updates (`src/utils/pinValidation.ts`, `src/App.tsx`, `src/components/settings/SettingsModal.tsx`, `src/services/supabase.ts`, `src/store/dashboardStore.ts`, `package-lock.json`):** Required current Parent PIN confirmation for security-sensitive actions inside Settings whenever Settings opened without PIN verification (`settingsPinOptOut: true`), enforced full `snapshotSanitize` + `stripPlexTokens` / `sanitizeRestoredPhotoWidget` hygiene on live Supabase Realtime `widgets` and `tabs` events, and patched 7 dependency advisories (`dompurify`, `fast-xml-parser`, `css-what`, `vite`, `cross-spawn`, `semver`, `terser`) via `npm audit fix`.
+- **Supabase Member `user_id` Binding & Migration Guard Parity (`supabase/schema.sql`, `supabase/migrations/20261229_bind_member_uid_and_audit_hardening.sql`, `supabase/migrations/*`, `supabase/security-check.sql`, `README.md`, `ARCHITECTURE.md`):** Added `bind_member_on_accept` trigger to bind `dashboard_members.user_id := auth.uid()` and server-side `accepted_at` on acceptance, tightened `private.is_me` to match bound memberships strictly by `user_id`, restored the `can_read_dashboard(target)` guard (using `session_user = 'authenticated'`) across all older `private.board_usage` migration definitions, exempted invitation acceptance updates from byte-quota checks, and expanded `security-check.sql` with column-level privilege, `ssid`/`serviceHeaders`, and trigger/binding audits.
+
 ## [0.8.20] - 2026-12-25
 
 ### Added

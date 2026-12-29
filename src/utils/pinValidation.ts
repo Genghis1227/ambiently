@@ -205,6 +205,20 @@ export function isSettingsPinRequired(
 }
 
 /**
+ * Returns true when security-sensitive actions inside Command Center Settings
+ * (disabling/changing the Parent PIN, toggling layout/settings locks, opening Household Access,
+ * signing out, wiping/factory-resetting, or restoring a backup with `clearPinLock`) must prompt
+ * for the current Parent PIN because Settings itself was opened without PIN verification
+ * (for example when `settingsPinOptOut` is enabled).
+ */
+export function isSensitiveSettingsActionPinRequired(
+  settings: Pick<AppSettings, 'pinLockEnabled' | 'pinHash'>,
+  settingsSessionPinVerified: boolean
+): boolean {
+  return Boolean(hasActiveParentPin(settings) && !settingsSessionPinVerified);
+}
+
+/**
  * Returns true when canvas layout editing is locked by an active Parent PIN.
  */
 export function isCanvasPinLocked(
